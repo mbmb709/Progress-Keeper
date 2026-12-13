@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
-const duo=new Function(fs.readFileSync(__dirname+'/duo.js','utf8').split('Bun.serve')[0]+';return duo')()
+const duo=new Function(fs.readFileSync(__dirname+'/duo.js','utf8').split('import {Database}')[0]+';const cache=new Map(),archive=new Map();return duo')()
 let i=0
 function request(code,t,rev=0,edit='',cmd='sync',arg='-',nonce=String(++i).padStart(16,'0')){
  const msg=[code,rev,t.repeat(32),'User'+t,cmd,arg,'20','40','54455354','-',1,0,nonce].join(' ')+'\n'+edit
