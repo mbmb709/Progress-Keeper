@@ -1,19 +1,9 @@
 {
-  "geode": "5.8.2",
-  "gd": {
-    "win": "2.2081",
-    "android": "2.2081",
-    "mac": "2.2081",
-    "ios": "2.2081"
-  },
-  "id": "mbmb709.progress-keeper",
-  "name": "Progress Keeper",
-  "version": "v1.0.0",
-  "developer": "mbmb709",
-  "description": "Create immediate local backups or schedule them by seconds, minutes, or hours from a draggable floating button.",
-  "tags": [
-    "utility",
-    "interface",
-    "offline"
-  ]
+ "geode":"6.0.0","gd":{"win":"2.2091","android":"2.2091"},
+ "id":"mbmb709.duo-editor","name":"Duo Editor","version":"1.0.0-beta.1",
+ "developer":"mbmb709","description":"Private room object sync for small editor projects.",
+ "settings":{
+ "server":{"type":"string","name":"Server URL","default":"http://127.0.0.1:8787"},
+ "room":{"type":"string","name":"Join code (empty to host)","default":""}
+ }
 }
