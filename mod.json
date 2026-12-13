@@ -6,7 +6,7 @@
   },
   "id": "mbmb709.duo-editor",
   "name": "Duo Editor",
-  "version": "1.0.0-beta.5",
+  "version": "1.0.0-beta.6",
   "developer": "mbmb709",
   "description": "Private room object sync for projects up to 100000 objects.",
   "settings": {
@@ -22,12 +22,12 @@
     },
     "nickname": {
       "type": "string",
-      "name": "Nickname (optional)",
+      "name": "Preferred Duo username",
       "default": ""
     },
     "markers": {
       "type": "bool",
-      "name": "Share and show selection markers",
+      "name": "Share and show camera positions and selections",
       "default": true
     },
     "recover": {

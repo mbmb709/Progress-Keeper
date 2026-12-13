@@ -124,7 +124,7 @@ class $modify(DuoUI, EditorUI) {
             session.cmd=cmd;session.arg=arg;data.elapsed=5;
             if(cmd=="leave"||cmd=="stop")deselectAll();
         };
-        if(!f.active){duo::home(action);return;}
+        if(!f.active){duo::cloud(f.task,action,false);return;}
         if(f.session.role.empty()){Notification::create("Connecting...")->show();return;}
         duo::room(f.session,action,m_editorLayer->m_level->m_levelName,m_editorLayer->m_level->m_levelDesc);
     }
@@ -145,6 +145,7 @@ class $modify(DuoUI, EditorUI) {
         f.url=Mod::get()->getSettingValue<std::string>("server");
         f.code=roomCode;
         cleanDuo(f.url); cleanDuo(f.code);
+        for(auto& c:f.code)if(c>='a'&&c<='f')c-=32;
         while(f.url.ends_with('/'))f.url.pop_back();
         if(f.url.ends_with("/sync"))f.url.resize(f.url.size()-5);
         if(!f.url.starts_with("https://") && !f.url.starts_with("http://")){
@@ -168,13 +169,26 @@ class $modify(DuoUI, EditorUI) {
         if(m_editorLayer->m_playbackActive||m_editorLayer->m_playbackMode!=PlaybackMode::Not)return;
         if(f.restoreLdm){m_editorLayer->m_level->m_lowDetailModeToggled=f.oldLdm;f.restoreLdm=false;}
         if(!f.active)return;
-        int idx=0;
+        auto win=CCDirector::sharedDirector()->getWinSize();
+        auto world=m_editorLayer->m_objectLayer;
+        bool visible=Mod::get()->getSettingValue<bool>("markers");
+        f.markers->setVisible(visible);
         for(auto const& u:f.session.people){
-            if(u.id==f.session.me||u.x=="-"||!u.online||!Mod::get()->getSettingValue<bool>("markers"))continue;
-            if(auto node=f.markers->getChildByTag(++idx)){
-                auto pt=m_editorLayer->m_objectLayer->convertToWorldSpace({float(std::atof(u.x.c_str())),float(std::atof(u.y.c_str()))});
-                node->setPosition(convertToNodeSpace(pt));
+            if(!visible||u.id==f.session.me||!u.online)continue;
+            auto point=[&](std::string x,std::string y){
+                return convertToNodeSpace(world->convertToWorldSpace({float(std::atof(x.c_str())),float(std::atof(y.c_str()))}));
+            };
+            if(auto node=f.markers->getChildByTag(u.id*2)){
+                auto pt=point(u.x,u.y);
+                auto x=std::clamp(pt.x,61.f,win.width-70.f);
+                auto y=std::clamp(pt.y,106.f,win.height-85.f);
+                node->setPosition({x,y});
+                auto arrow=static_cast<CCLabelBMFont*>(node->getChildByTag(1));
+                bool outside=std::abs(pt.x-x)>1||std::abs(pt.y-y)>1;
+                arrow->setString(outside?">":"+");
+                arrow->setRotation(outside?-std::atan2(pt.y-y,pt.x-x)*57.29578f:0.f);
             }
+            if(auto ring=f.markers->getChildByTag(u.id*2+1))ring->setPosition(point(u.sx,u.sy));
         }
         if(f.busy)return;
         if(!f.retryBody.empty()){
@@ -247,11 +261,16 @@ class $modify(DuoUI, EditorUI) {
         if(!obj&&m_selectedObjects&&m_selectedObjects->count())obj=static_cast<GameObject*>(m_selectedObjects->objectAtIndex(0));
         if(obj&&Mod::get()->getSettingValue<bool>("markers"))
             pos=std::to_string(int(obj->getPositionX()))+" "+std::to_string(int(obj->getPositionY()));
+        std::string camera="- -";
+        if(visible){
+            auto center=world->convertToNodeSpace({win.width*.5f,win.height*.5f});
+            camera=std::to_string(int(std::round(center.x)))+" "+std::to_string(int(std::round(center.y)));
+        }
         std::string meta="- -";
         if(f.code.empty())meta=duo::hex(level->m_levelName.empty()?"Untitled":level->m_levelName)+" "+duo::hex(level->m_levelDesc);
         if(ss.cmd=="meta")meta=ss.meta;
         f.sentCmd=ss.cmd;
-        std::string body=(f.code.empty()?"HOST":f.code)+" "+std::to_string(f.rev)+" "+f.token+" "+duo::nick()+" "+ss.cmd+" "+ss.arg+" "+pos+" "+meta+" "+std::to_string(std::max(0,level->m_songID))+" "+std::to_string(std::max(0,level->m_audioTrack))+" "+duo::randomID(16)+"\n";
+        std::string body=(f.code.empty()?"HOST":f.code)+" "+std::to_string(f.rev)+" "+f.token+" "+duo::nick()+" "+ss.cmd+" "+ss.arg+" "+pos+" "+meta+" "+std::to_string(std::max(0,level->m_songID))+" "+std::to_string(std::max(0,level->m_audioTrack))+" "+duo::randomID(16)+" "+camera+"\n";
         ss.cmd="sync";ss.arg="-";
         if(!f.pull){
             auto current=scan();
@@ -272,9 +291,9 @@ class $modify(DuoUI, EditorUI) {
         f.busy=true;
         web::WebRequest req;
         req.header("Content-Type","text/plain; charset=utf-8");
-        req.header("X-Duo-Version","5");
+        req.header("X-Duo-Version","6");
         req.bodyString(f.retryBody);
-        f.task.spawn(req.post(f.url+"/v5"),[this](web::WebResponse response){
+        f.task.spawn(req.post(f.url+"/v6"),[this](web::WebResponse response){
             auto& state=*m_fields.operator->();
             state.busy=false;
             if(!response.ok()){
@@ -289,6 +308,7 @@ class $modify(DuoUI, EditorUI) {
                 else if(status==413)reason="Level data too large. Try a smaller copy.";
                 else if(status==429)reason="Server busy. Try again shortly.";
                 else if(status>=500)reason="Server unavailable. Retry in a moment.";
+                else if(error=="STORAGE")reason="Cloud save failed. Save a local copy now.";
                 else if(error=="BANNED")reason="Banned from this room.";
                 else if(error=="KICKED")reason="Access revoked. Ask for a new invite.";
                 else if(error=="LOCKED")reason="Host has locked the room.";
@@ -314,9 +334,9 @@ class $modify(DuoUI, EditorUI) {
             std::istringstream in(response.string().unwrapOr(""));
             auto& ss=state.session;
             std::string code,title,desc;
-            int rev,song,track,num;
+            int rev,song,track,num;std::string result;
             auto was=ss.role;
-            if(!(in>>code>>rev>>ss.role>>ss.me>>ss.edit>>ss.view>>ss.admin>>ss.locked>>ss.hidden>>title>>desc>>song>>track>>num)
+            if(!(in>>code>>rev>>ss.role>>ss.me>>ss.edit>>ss.view>>ss.admin>>ss.locked>>ss.hidden>>title>>desc>>song>>track>>num>>result)
                 ||code.size()!=10||rev<state.rev||num<0||num>32||in.get()!='\n'){
                 stopDuo("Invalid room data.");return;
             }
@@ -325,18 +345,26 @@ class $modify(DuoUI, EditorUI) {
             int k=0,live=0;
             for(int i=0;i<num;i++){
                 duo::Person u;
-                if(!(in>>u.id>>u.name>>u.role>>u.online>>u.x>>u.y)||in.get()!='\n'){
+                if(!(in>>u.id>>u.name>>u.role>>u.online>>u.x>>u.y>>u.sx>>u.sy)||in.get()!='\n'){
                     stopDuo("Invalid user list.");return;
                 }
                 ss.people.push_back(u);
                 if(u.online)++live;
-                if(u.id!=ss.me&&u.online&&u.x!="-"&&Mod::get()->getSettingValue<bool>("markers")){
+                if(u.id==ss.me||!u.online)continue;
+                ccColor3B tint={static_cast<GLubyte>(90+(u.id*73)%165),static_cast<GLubyte>(160+(u.id*29)%95),static_cast<GLubyte>(140+(u.id*53)%115)};
+                if(u.x!="-"){
                     auto mark=CCNode::create();
                     auto l=CCLabelBMFont::create(u.name.c_str(),"bigFont.fnt");
-                    l->setScale(.32f);l->setPosition({0.f,20.f});mark->addChild(l);
+                    l->setScale(std::min(.34f,100.f/std::max(1.f,l->getContentSize().width)));
+                    l->setColor(tint);l->setPosition({0.f,14.f});mark->addChild(l);
+                    auto arrow=CCLabelBMFont::create("+","bigFont.fnt");
+                    arrow->setScale(.56f);arrow->setColor(tint);mark->addChild(arrow,1,1);
+                    mark->setPosition({-999.f,-999.f});state.markers->addChild(mark,1,u.id*2);
+                }
+                if(u.sx!="-"){
                     auto ring=CCLabelBMFont::create("[   ]","bigFont.fnt");
-                    ring->setScale(.66f);ring->setColor({60,240,255});mark->addChild(ring);
-                    mark->setPosition({-999.f,-999.f});state.markers->addChild(mark,1,++k);
+                    ring->setScale(.66f);ring->setColor(tint);ring->setPosition({-999.f,-999.f});
+                    state.markers->addChild(ring,1,u.id*2+1);
                 }
             }
             auto level=m_editorLayer->m_level;
@@ -356,16 +384,21 @@ class $modify(DuoUI, EditorUI) {
             state.code=code;state.rev=rev;
             std::getline(in,state.pending,'\0');
             state.pull=false;
-            auto label=ss.role+" / "+std::to_string(live)+" online";
+            auto label=ss.role+" / "+std::to_string(live)+" online / Cloud";
             state.label->setString(label.c_str());
             if(was!=ss.role)Notification::create("Role: "+ss.role)->show();
-            if(state.sentCmd!="sync")Notification::create("Updated")->show();
+            if(result=="ADDED")Notification::create("Added to Shared with Me")->show();
+            else if(result=="UNKNOWN")Notification::create("Unknown Duo username")->show();
+            else if(result=="EXISTS")Notification::create("Already a member")->show();
+            else if(result=="BLOCKED")Notification::create("Check role, ban or room limit")->show();
+            else if(state.sentCmd!="sync")Notification::create("Updated")->show();
         });
     }
 };
 
 #include <Geode/modify/LevelBrowserLayer.hpp>
 class $modify(DuoBrowser, LevelBrowserLayer) {
+    struct Fields {async::TaskHolder<web::WebResponse> task;};
     bool init(GJSearchObject* search) {
         if(!LevelBrowserLayer::init(search))return false;
         if(!search||search->m_searchType!=SearchType::MyLevels)return true;
@@ -397,6 +430,6 @@ class $modify(DuoBrowser, LevelBrowserLayer) {
                 else duo::launch.clear();
             });
         };
-        duo::home(open,true);
+        duo::cloud(m_fields->task,open,true);
     }
 };

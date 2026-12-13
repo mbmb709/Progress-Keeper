@@ -7,6 +7,13 @@
 using namespace geode::prelude;
 namespace duo {
 inline std::string launch;
+inline std::string server(){
+    auto url=Mod::get()->getSettingValue<std::string>("server");
+    url.erase(0,url.find_first_not_of(" \t\n\r"));
+    url.erase(url.find_last_not_of("/ \t\n\r")+1);
+    if(url.ends_with("/sync"))url.resize(url.size()-5);
+    return url;
+}
 inline std::string hex(std::string s){
     std::string v;
     for(unsigned char c:s){v+="0123456789abcdef"[c>>4];v+="0123456789abcdef"[c&15];}
@@ -28,6 +35,11 @@ inline std::string randomID(int n){
 inline std::string token(){
     auto mod=Mod::get();
     auto t=mod->getSavedValue<std::string>("identity5");
+    if(mod->getSettingValue<bool>("recover")){
+        std::istringstream in(geode::utils::file::readString(mod->getSaveDir()/"duo-recovery.txt").unwrapOr(""));
+        std::string id,key;
+        if(in>>id>>key && key.size()==32 && key.find_first_not_of("0123456789abcdef")==std::string::npos)t=key;
+    }
     if(t.size()!=32){t=randomID(32);mod->setSavedValue("identity5",t);}
     return t;
 }
@@ -37,7 +49,7 @@ inline std::string nick(){
     std::erase_if(s,[](unsigned char c){return !(c>='a'&&c<='z')&&!(c>='A'&&c<='Z')&&!(c>='0'&&c<='9')&&c!='_';});
     return s.empty()?"Player":s.substr(0,20);
 }
-struct Person {int id=0;std::string name,role; int online=0; std::string x,y;};
+struct Person {int id=0;std::string name,role; int online=0; std::string x,y,sx,sy;};
 struct Session {
     std::string role,edit,view,admin,cmd="sync",arg="-",meta,notice;
     int me=0,locked=0,hidden=0;
@@ -104,14 +116,15 @@ inline void recent(bool own,Action a,int page=0){
         int pos=i++-page*4;
         if(pos>=0&&pos<4)p->op(unhex(name).substr(0,22)+"  /  "+code,189,190-39*pos,"join",code,315);
     }
-    if(!i)p->text("Rooms appear here after you connect.",147);
+    if(!i)p->text(own?"No cloud levels yet.":"No invitations yet.",147);
     p->text("Open a saved room from an empty level.",52,.36f);
-    if(page||i>4)p->btn(page?"Previous":"Next",189,24,[own,a,page]{recent(own,a,1-page);});
+    if(page)p->btn("Previous",100,24,[own,a,page]{recent(own,a,page-1);});
+    if(i>4*(page+1))p->btn("Next",278,24,[own,a,page]{recent(own,a,page+1);});
     p->show();
 }
-inline void home(Action a,bool browser=false){
+inline void home(Action a,bool browser,std::string account){
     auto p=Panel::open("Duo Editor",a);if(!p)return;
-    p->text("Signed in locally as "+nick(),204,.38f);
+    p->text("Duo user: "+account,204,.38f);
     if(browser)p->op("Start Sharing",189,172,"host","-",220);
     else{
         p->op("Start Sharing",114,172,"host","-",166);
@@ -124,12 +137,34 @@ inline void home(Action a,bool browser=false){
     p->btn("Shared with Me",277,51,[a]{recent(false,a);},165);
     p->text("Joining requires an empty level. Use a copy.",19,.34f);p->show();
 }
+inline void cloud(async::TaskHolder<web::WebResponse>& task,Action a,bool browser){
+    web::WebRequest req;
+    req.header("Content-Type","text/plain");
+    req.bodyString(token()+" "+nick());
+    Notification::create("Connecting to Duo...",NotificationIcon::Info,1.f)->show();
+    task.spawn(req.post(server()+"/directory"),[a,browser](web::WebResponse response){
+        if(!response.ok()){
+            FLAlertLayer::create("Duo Cloud","Cannot load your account. Check Server URL and Internet.","OK")->show();return;
+        }
+        std::istringstream in(response.string().unwrapOr(""));
+        std::string account,id,title,role,own,shared;
+        if(!(in>>account)||account.size()>20)return;
+        while(in>>id>>title>>role){
+            if(id.size()!=10||title.size()>160)continue;
+            (role=="Host"?own:shared)+=id+" "+title+"\n";
+        }
+        Mod::get()->setSavedValue("own5",own);
+        Mod::get()->setSavedValue("joined5",shared);
+        home(a,browser,account);
+    });
+}
 inline void members(Session s,Action a,int page=0){
     auto p=Panel::open("People",a);if(!p)return;
     int n=int(s.people.size());
     for(int i=page*4;i<std::min(page*4+4,n);++i){
         auto u=s.people[i];
         auto title=u.name+" / "+u.role+(u.online?" +":" -");
+        if(u.online&&u.x!="-")title+="  ("+u.x+", "+u.y+")";
         float y=194.f-40*(i-page*4);
         if(!s.manager()||u.id==s.me||u.role=="Host"||(s.role=="Admin"&&u.role=="Admin")){p->text(title,y);continue;}
         p->btn(title,189,y,[u,a,s]{
@@ -150,13 +185,27 @@ inline void members(Session s,Action a,int page=0){
 }
 inline void room(Session s,Action a,std::string name,std::string desc){
     auto p=Panel::open("Duo  /  "+s.role,a);if(!p)return;
-    p->text(name.substr(0,32),202);
+    p->text(name.substr(0,24)+" / Cloud autosave",202,.39f);
     p->btn("People",75,166,[s,a]{members(s,a);});
     if(s.manager())p->btn("Invite",189,166,[s,a]{
+        auto d=Panel::open("Invite a player",a);if(!d)return;
+        auto name=d->input("","Duo username",175,20);
+        name->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+        auto send=[a,name](std::string role){
+            auto user=name->getString();
+            if(user.empty()){Notification::create("Enter a Duo username")->show();return;}
+            a("add"+role,user,"");
+        };
+        d->btn("Viewer",78,125,[send]{send("Viewer");});
+        d->btn("Editor",189,125,[send]{send("Editor");});
+        if(s.role=="Host")d->btn("Admin",300,125,[send]{send("Admin");});
+        d->text("Use their Duo name. They must open DUO once.",88,.36f);
+        d->btn("Invite by code",189,45,[s,a]{
         auto q=Panel::open("Invite by role",a);if(!q)return;
         q->copy("Editor",s.edit,189);q->copy("Viewer",s.view,128);
         if(s.role=="Host")q->copy("Admin",s.admin,67);
         q->text("Send only the chosen code to a trusted player.",17,.32f);q->show();
+        },185);d->show();
     });
     if(s.role!="Viewer")p->btn("Details",303,166,[a,name,desc]{
         auto q=Panel::open("Level details",a);if(!q)return;
@@ -164,13 +213,13 @@ inline void room(Session s,Action a,std::string name,std::string desc){
         auto d=q->input(desc,"Description",116,140);
         q->btn("Apply",189,54,[a,t,d]{a("meta",t->getString(),d->getString());});q->show();
     });
-    p->op("Save",75,123,"save");p->op("Test",189,123,"test");p->op("Test LDM",303,123,"ldm");
+    p->op("Save local",75,123,"save");p->op("Test",189,123,"test");p->op("Test LDM",303,123,"ldm");
     if(s.role=="Host"){
         p->op(s.locked?"Unlock":"Lock",75,80,"lock");
         p->op(s.hidden?"Show names":"Hide names",189,80,"hide");
         p->op("New codes",303,80,"reset");
         p->btn("Stop sharing",261,34,[a]{
-            createQuickPopup("Stop sharing?","This closes the room for everyone. Save local copies first.","Cancel","Stop",[a](auto*,bool ok){if(ok)a("stop","-","");});
+            createQuickPopup("Stop sharing?","Remove access for all guests and reset invitation codes? Your cloud copy stays in My Levels.","Cancel","Stop",[a](auto*,bool ok){if(ok)a("stop","-","");});
         },155);
     }else p->text("Changes are synced while editing.",80,.36f);
     p->op("Leave",107,34,"leave");p->show();
