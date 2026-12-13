@@ -1,4 +1,4 @@
-# Duo Editor • beta 2
+# Duo Editor • beta 3
 
 Mod independent pentru Geometry Dash 2.2091, Geode 6.0.0, Windows x64 și Android 32/64. Nu necesită Editor Collab. Folosește copii de test și prieteni de încredere.
 
@@ -7,7 +7,7 @@ Mod independent pentru Geometry Dash 2.2091, Geode 6.0.0, Windows x64 și Androi
 1. Dezarhivează proiectul pe un PC cu Python 3.9 sau mai recent. Pornește Start-LAN.bat. Lasă fereastra deschisă. Dacă Windows întreabă, permite accesul doar pe rețele private.
 2. Instalează același fișier mbmb709.duo-editor.geode pe fiecare dispozitiv în folderul mods al Geode. Repornește jocul. Pentru test, dezactivează celelalte moduri de colaborare.
 3. În setările Duo Editor, la Server URL pune pe toate dispozitivele adresa IPv4 a adaptorului Wi-Fi al PC-ului, de exemplu `http://192.168.1.20:8787`, fără bară la final. Adresa 127.0.0.1 funcționează numai pe PC-ul care rulează serverul.
-4. Gazda lasă Join code gol, deschide copia nivelului în editor și apasă Duo în stânga sus. Trimite prietenului codul afișat, format din 10 caractere.
+4. Gazda lasă Join code gol, deschide copia nivelului în editor și apasă Duo în centru sus, sub bara orizontală. Trimite prietenului codul afișat, format din 10 caractere.
 5. Prietenul introduce codul la Join code, deschide un nivel nou gol și apasă Duo. Așteaptă să apară obiectele. La mesajul Deselect, deselectează obiectele pentru a continua sincronizarea.
 6. Verificați cu câte un bloc simplu plasat pe rând de fiecare. La final, deselectați tot, așteptați câteva secunde, apăsați pe cod pentru deconectare și salvați local. Opriți serverul cu Ctrl+C.
 

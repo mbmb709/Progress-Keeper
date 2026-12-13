@@ -20,14 +20,23 @@ class $modify(DuoUI, EditorUI) {
     };
     bool init(LevelEditorLayer* layer) {
         if (!EditorUI::init(layer)) return false;
+        // A scaled full-screen CCMenu can move its origin off screen.
+        auto win=CCDirector::sharedDirector()->getWinSize();
         auto menu=CCMenu::create();
-        auto label=CCLabelBMFont::create("Duo","goldFont.fnt");
-        m_fields->label=label;
-        auto button=CCMenuItemSpriteExtra::create(label,this,menu_selector(DuoUI::toggleDuo));
+        menu->setID("duo-editor-menu");
+        menu->setPosition({win.width*.5f,win.height-49.f});
+        auto sprite=ButtonSprite::create("DUO");
+        sprite->setScale(.68f);
+        auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(DuoUI::toggleDuo));
+        button->setID("duo-editor-button");
+        button->setPosition({0.f,0.f});
         menu->addChild(button);
-        menu->setScale(.48f);
-        menu->setPosition({85.f,CCDirector::sharedDirector()->getWinSize().height-53.f});
-        addChild(menu,100);
+        addChild(menu,1000);
+        auto label=CCLabelBMFont::create("","goldFont.fnt");
+        label->setScale(.45f);
+        label->setPosition({win.width*.5f,win.height-74.f});
+        addChild(label,1001);
+        m_fields->label=label;
         schedule(schedule_selector(DuoUI::syncDuo),0.05f);
         return true;
     }
@@ -43,12 +52,12 @@ class $modify(DuoUI, EditorUI) {
     void stopDuo(std::string msg) {
         auto& f=*m_fields.operator->();
         f.active=false;
-        f.label->setString("Duo");
+        f.label->setString("");
         FLAlertLayer::create("Duo Editor",msg,"OK")->show();
     }
     void toggleDuo(CCObject*) {
         auto& f=*m_fields.operator->();
-        if(f.busy) return;
+        if(f.busy){f.label->setString("Sync...");return;}
         if(f.active){stopDuo("Disconnected. Save your copy locally.");return;}
         f.url=Mod::get()->getSettingValue<std::string>("server");
         f.code=Mod::get()->getSettingValue<std::string>("room");
