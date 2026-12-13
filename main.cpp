@@ -4,7 +4,7 @@
 #include <Geode/utils/web.hpp>
 #include <unordered_map>
 #include <sstream>
-#include <fstream>
+#include <Geode/utils/file.hpp>
 #include "Panel.hpp"
 using namespace geode::prelude;
 using Counts = std::unordered_map<std::string,int>;
@@ -86,7 +86,7 @@ class $modify(DuoUI, EditorUI) {
         duo::Action action=[this](std::string cmd,std::string arg,std::string extra){
             auto& data=*m_fields.operator->();
             if(cmd=="recover"){
-                std::ifstream in(Mod::get()->getSaveDir()/"duo-recovery.txt");
+                std::istringstream in(geode::utils::file::readString(Mod::get()->getSaveDir()/"duo-recovery.txt").unwrapOr(""));
                 std::string code;in>>code;
                 if(code.size()==10&&!data.active)startDuo(code);
                 else Notification::create("No recovery available")->show();
@@ -133,7 +133,7 @@ class $modify(DuoUI, EditorUI) {
         f.session=duo::Session{};
         f.token=duo::token();
         if(Mod::get()->getSettingValue<bool>("recover")){
-            std::ifstream in(Mod::get()->getSaveDir()/"duo-recovery.txt");
+            std::istringstream in(geode::utils::file::readString(Mod::get()->getSaveDir()/"duo-recovery.txt").unwrapOr(""));
             std::string code,key;
             if(in>>code>>key && key.size()==32 && key.find_first_not_of("0123456789abcdef")==std::string::npos){
                 f.token=key;
@@ -349,8 +349,8 @@ class $modify(DuoUI, EditorUI) {
             if(was.empty()||state.sentCmd=="meta"){
                 duo::remember(code,name,ss.role=="Host");
                 if(Mod::get()->getSettingValue<bool>("recover")){
-                    std::ofstream out(Mod::get()->getSaveDir()/"duo-recovery.txt");
-                    out<<code<<" "<<state.token<<" "<<rev;
+                    auto saved=geode::utils::file::writeStringSafe(Mod::get()->getSaveDir()/"duo-recovery.txt",code+" "+state.token+" "+std::to_string(rev));
+                    if(!saved)Notification::create("Could not save recovery data")->show();
                 }
             }
             state.code=code;state.rev=rev;
