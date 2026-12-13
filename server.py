@@ -3,6 +3,8 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import os, re, secrets, threading, time
 
+MAX_OBJECTS=100_000
+MAX_POST=64*1024*1024
 rooms={}
 lock=threading.Lock()
 def sync(payload):
@@ -27,7 +29,9 @@ def sync(payload):
         # Send only changes not already seen by this client. Collapse inverse pairs.
         delta=Counter()
         for m in log[v:]: delta[m[1:]]+=1 if m[0]=='+' else -1
-        updated=objects.copy()
+        if not moves:
+            rooms[room]=(now,log,objects,size)
+        updated=objects.copy() if moves else objects
         accepted=[]
         for m in moves:
             s=m[1:]
@@ -36,19 +40,19 @@ def sync(payload):
             if not updated[s]: del updated[s]
             accepted.append(m)
             size+=len(m)+1
-        if sum(updated.values())>2000 or size>4000000 or len(log)+len(accepted)>60000:
+        if (moves and sum(updated.values())>MAX_OBJECTS) or size>128*1024*1024 or len(log)+len(accepted)>1_000_000:
             raise ValueError()
         log.extend(accepted)
         rooms[room]=(now,log,updated,size)
         return f'{room} {len(log)}\n'+''.join((('+' if n>0 else '-')+s+'\n')*abs(n) for s,n in delta.items())
 
 class Handler(BaseHTTPRequestHandler):
-    timeout=6
+    timeout=30
     def log_message(self,*args): pass
     def do_POST(self):
         try:
             n=int(self.headers.get('Content-Length','0'))
-            if self.path!='/sync' or not 1<=n<=4000000 or self.headers.get('Origin'): raise ValueError()
+            if self.path!='/sync' or not 1<=n<=MAX_POST or self.headers.get('Origin'): raise ValueError()
             result=sync(self.rfile.read(n).decode('ascii')).encode()
         except (ValueError,KeyError,OSError):
             self.send_error(400);return

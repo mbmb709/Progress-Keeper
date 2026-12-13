@@ -2,16 +2,19 @@
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/web.hpp>
-#include <map>
+#include <unordered_map>
 #include <sstream>
 using namespace geode::prelude;
-using Counts = std::map<std::string,int>;
+using Counts = std::unordered_map<std::string,int>;
 class $modify(DuoUI, EditorUI) {
     struct Fields {
         async::TaskHolder<web::WebResponse> task;
         Counts known;
         std::string url, code, pending;
         int rev=0;
+        float elapsed=0;
+        size_t cursor=0;
+        std::string queued;
         bool active=false, busy=false;
         CCLabelBMFont* label=nullptr;
     };
@@ -25,11 +28,11 @@ class $modify(DuoUI, EditorUI) {
         menu->setScale(.48f);
         menu->setPosition({85.f,CCDirector::sharedDirector()->getWinSize().height-53.f});
         addChild(menu,100);
-        schedule(schedule_selector(DuoUI::syncDuo),1.f);
+        schedule(schedule_selector(DuoUI::syncDuo),0.05f);
         return true;
     }
     Counts scan() {
-        Counts result;
+        Counts result; result.reserve(m_editorLayer->m_objects->count());
         for(auto o:CCArrayExt<GameObject*>(m_editorLayer->m_objects)){
             auto s=o->getSaveString(m_editorLayer);
             if(s.ends_with(';')) s.pop_back();
@@ -52,50 +55,77 @@ class $modify(DuoUI, EditorUI) {
         if(!f.code.empty() && m_editorLayer->m_objects->count()){
             stopDuo("Join from an empty level only.");return;
         }
-        f.known.clear(); f.pending.clear(); f.rev=0; f.active=true;
+        f.cursor=0; f.queued.clear(); f.elapsed=5; f.known.clear(); f.pending.clear(); f.rev=0; f.active=true;
         f.label->setString("Wait");
         syncDuo(0);
     }
-    void syncDuo(float) {
+    void syncDuo(float dt) {
         auto& f=*m_fields.operator->();
         if(!f.active || f.busy || m_editorLayer->m_playbackActive) return;
+        auto count=m_editorLayer->m_objects->count();
+        if(count>100000){stopDuo("Limit 100000 objects.");return;}
+        f.elapsed+=dt;
+        if(!f.queued.empty()){
+            size_t end=f.cursor;
+            unsigned n=0;
+            while(end<f.queued.size() && n<500){
+                auto sep=f.queued.find(';',end);
+                if(sep==std::string::npos){stopDuo("Invalid data.");return;}
+                end=sep+1; ++n;
+            }
+            if(count+n>100000){stopDuo("Limit 100000 objects.");return;}
+            m_editorLayer->createObjectsFromString(f.queued.substr(f.cursor,end-f.cursor),true,true);
+            if(m_editorLayer->m_objects->count()!=count+n){
+                stopDuo("Import incomplete. Rejoin using a new empty level.");return;
+            }
+            f.cursor=end;
+            if(end==f.queued.size()){
+                f.queued.clear(); f.cursor=0; f.label->setString(f.code.c_str());
+            } else f.label->setString((std::to_string(100*end/f.queued.size())+"%").c_str());
+            return;
+        }
         if(!f.pending.empty()){
-            if(f.pending.find('-')!=std::string::npos && (m_selectedObject || (m_selectedObjects && m_selectedObjects->count()))) {
+            if((f.pending.starts_with("-") || f.pending.find("\n-")!=std::string::npos) && (m_selectedObject || (m_selectedObjects && m_selectedObjects->count()))) {
                 f.label->setString("Deselect");return;
             }
             std::istringstream input(f.pending);
             std::string line, additions;
             Counts remove;
+            size_t added=0;
             while(std::getline(input,line)){
                 if(line.size()<4 || line[1]!='1' || line[2]!=',' || line.find(';')!=std::string::npos){
                     stopDuo("Invalid data.");return;
                 }
-                if(line[0]=='+'){additions+=line.substr(1)+";"; ++f.known[line.substr(1)];}
+                if(line[0]=='+'){++added; additions+=line.substr(1)+";"; ++f.known[line.substr(1)];}
                 else if(line[0]=='-'){++remove[line.substr(1)]; --f.known[line.substr(1)];}
                 else {stopDuo("Invalid change.");return;}
             }
             std::vector<GameObject*> gone;
-            for(auto o:CCArrayExt<GameObject*>(m_editorLayer->m_objects)){
+            if(!remove.empty()) for(auto o:CCArrayExt<GameObject*>(m_editorLayer->m_objects)){
                 auto s=o->getSaveString(m_editorLayer);
                 if(s.ends_with(';')) s.pop_back();
-                if(remove[s]>0){--remove[s];gone.push_back(o);}
+                auto it=remove.find(s);
+                if(it!=remove.end() && it->second>0){--it->second;gone.push_back(o);}
             }
+            if(count-gone.size()+added>100000){stopDuo("Limit 100000 objects.");return;}
             if(!gone.empty()){
                 if(m_editorLayer->m_undoObjects) m_editorLayer->m_undoObjects->removeAllObjects();
                 if(m_editorLayer->m_redoObjects) m_editorLayer->m_redoObjects->removeAllObjects();
                 for(auto o:gone) m_editorLayer->removeObject(o,true);
             }
-            if(!additions.empty()) m_editorLayer->createObjectsFromString(additions,true,false);
+            f.queued=std::move(additions);
             f.pending.clear();
+            if(!f.queued.empty()){f.label->setString("Loading"); return;}
             f.label->setString(f.code.c_str());
         }
-        if(m_editorLayer->m_objects->count()>2000){stopDuo("Limit 2000 objects.");return;}
+        if(f.elapsed<(count>20000?3.f:1.f)) return;
+        f.elapsed=0;
         auto current=scan();
         std::string body=(f.code.empty()?"HOST":f.code)+" "+std::to_string(f.rev)+"\n";
         for(auto const& [s,n]:f.known)
-            for(int i=current[s];i<n;++i) body+="-"+s+"\n";
+            for(int i=current.contains(s)?current.at(s):0;i<n;++i) body+="-"+s+"\n";
         for(auto const& [s,n]:current)
-            for(int i=std::max(0,f.known[s]);i<n;++i) body+="+"+s+"\n";
+            for(int i=f.known.contains(s)?std::max(0,f.known.at(s)):0;i<n;++i) body+="+"+s+"\n";
         f.known=std::move(current);
         f.busy=true;
         web::WebRequest req;
