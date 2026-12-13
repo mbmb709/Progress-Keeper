@@ -20,4 +20,29 @@ jobs:
       - uses: geode-sdk/build-geode-mod@main
         with:
           target: ${{ matrix.target }}
-          build-args: --parallel 3
+          combine: true
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: geode-build-*
+      - run: |
+          python - <<'PY'
+          import zipfile,pathlib
+          files={}
+          for p in pathlib.Path('.').glob('geode-build-*/*.geode'):
+              with zipfile.ZipFile(p) as z:
+                  for n in z.namelist():
+                      if n!='.geode_cache': files[n]=z.read(n)
+          for ext in ['.dll','.android64.so','.android32.so']:
+              assert 'mbmb709.duo-editor'+ext in files
+          with zipfile.ZipFile('mbmb709.duo-editor.geode','w',8) as z:
+              for n,data in files.items(): z.writestr(n,data)
+          PY
+          sha256sum mbmb709.duo-editor.geode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Duo-Editor
+          path: mbmb709.duo-editor.geode

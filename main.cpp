@@ -60,7 +60,7 @@ class $modify(DuoUI, EditorUI) {
         auto& f=*m_fields.operator->();
         if(!f.active || f.busy || m_editorLayer->m_playbackActive) return;
         if(!f.pending.empty()){
-            if(m_selectedObject || (m_selectedObjects && m_selectedObjects->count())) {
+            if(f.pending.find('-')!=std::string::npos && (m_selectedObject || (m_selectedObjects && m_selectedObjects->count()))) {
                 f.label->setString("Deselect");return;
             }
             std::istringstream input(f.pending);
@@ -80,7 +80,11 @@ class $modify(DuoUI, EditorUI) {
                 if(s.ends_with(';')) s.pop_back();
                 if(remove[s]>0){--remove[s];gone.push_back(o);}
             }
-            for(auto o:gone) m_editorLayer->removeObject(o,true);
+            if(!gone.empty()){
+                if(m_editorLayer->m_undoObjects) m_editorLayer->m_undoObjects->removeAllObjects();
+                if(m_editorLayer->m_redoObjects) m_editorLayer->m_redoObjects->removeAllObjects();
+                for(auto o:gone) m_editorLayer->removeObject(o,true);
+            }
             if(!additions.empty()) m_editorLayer->createObjectsFromString(additions,true,false);
             f.pending.clear();
             f.label->setString(f.code.c_str());
