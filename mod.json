@@ -32,7 +32,7 @@
     },
     "recover": {
       "type": "bool",
-      "name": "Retry failed requests",
+      "name": "Retry and save last room for recovery",
       "default": true
     }
   }

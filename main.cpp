@@ -4,6 +4,7 @@
 #include <Geode/utils/web.hpp>
 #include <unordered_map>
 #include <sstream>
+#include <fstream>
 #include "Panel.hpp"
 using namespace geode::prelude;
 using Counts = std::unordered_map<std::string,int>;
@@ -16,6 +17,7 @@ class $modify(DuoUI, EditorUI) {
         int retries=0;
         bool pull=false,restoreLdm=false,oldLdm=false;
         float retryDelay=0;
+        std::string launch;
         CCNode* markers=nullptr;
         std::string url, code, pending;
         int rev=0;
@@ -47,6 +49,7 @@ class $modify(DuoUI, EditorUI) {
         auto markers=CCNode::create();
         markers->setPosition({0,0});
         addChild(markers,999);m_fields->markers=markers;
+        m_fields->launch.swap(duo::launch);
         schedule(schedule_selector(DuoUI::syncDuo),0.05f);
         return true;
     }
@@ -82,6 +85,13 @@ class $modify(DuoUI, EditorUI) {
         auto& f=*m_fields.operator->();
         duo::Action action=[this](std::string cmd,std::string arg,std::string extra){
             auto& data=*m_fields.operator->();
+            if(cmd=="recover"){
+                std::ifstream in(Mod::get()->getSaveDir()/"duo-recovery.txt");
+                std::string code;in>>code;
+                if(code.size()==10&&!data.active)startDuo(code);
+                else Notification::create("No recovery available")->show();
+                return;
+            }
             if(cmd=="join"||cmd=="host"){
                 if(data.active)return;
                 if(cmd=="join"&&arg.empty()){stopDuo("Enter an invitation code.");return;}
@@ -121,7 +131,16 @@ class $modify(DuoUI, EditorUI) {
     void startDuo(std::string roomCode){
         auto& f=*m_fields.operator->();
         f.session=duo::Session{};
-        f.token=duo::token();f.retries=0;f.retryDelay=0;f.pull=!roomCode.empty();
+        f.token=duo::token();
+        if(Mod::get()->getSettingValue<bool>("recover")){
+            std::ifstream in(Mod::get()->getSaveDir()/"duo-recovery.txt");
+            std::string code,key;
+            if(in>>code>>key && key.size()==32 && key.find_first_not_of("0123456789abcdef")==std::string::npos){
+                f.token=key;
+                Mod::get()->setSavedValue("identity5",key);
+            }
+        }
+        f.retries=0;f.retryDelay=0;f.pull=!roomCode.empty();
         f.retryBody.clear();
         f.url=Mod::get()->getSettingValue<std::string>("server");
         f.code=roomCode;
@@ -143,7 +162,10 @@ class $modify(DuoUI, EditorUI) {
     }
     void syncDuo(float dt) {
         auto& f=*m_fields.operator->();
-        if(m_editorLayer->m_playbackActive)return;
+        if(!f.launch.empty()){
+            auto id=std::move(f.launch);f.launch.clear();startDuo(id);return;
+        }
+        if(m_editorLayer->m_playbackActive||m_editorLayer->m_playbackMode!=PlaybackMode::Not)return;
         if(f.restoreLdm){m_editorLayer->m_level->m_lowDetailModeToggled=f.oldLdm;f.restoreLdm=false;}
         if(!f.active)return;
         int idx=0;
@@ -324,7 +346,13 @@ class $modify(DuoUI, EditorUI) {
                 level->m_levelName=name;level->m_levelDesc=duo::unhex(desc);
                 level->m_songID=song;level->m_audioTrack=track;
             }
-            if(was.empty()||state.sentCmd=="meta")duo::remember(code,name,ss.role=="Host");
+            if(was.empty()||state.sentCmd=="meta"){
+                duo::remember(code,name,ss.role=="Host");
+                if(Mod::get()->getSettingValue<bool>("recover")){
+                    std::ofstream out(Mod::get()->getSaveDir()/"duo-recovery.txt");
+                    out<<code<<" "<<state.token<<" "<<rev;
+                }
+            }
             state.code=code;state.rev=rev;
             std::getline(in,state.pending,'\0');
             state.pull=false;
@@ -333,5 +361,42 @@ class $modify(DuoUI, EditorUI) {
             if(was!=ss.role)Notification::create("Role: "+ss.role)->show();
             if(state.sentCmd!="sync")Notification::create("Updated")->show();
         });
+    }
+};
+
+#include <Geode/modify/LevelBrowserLayer.hpp>
+class $modify(DuoBrowser, LevelBrowserLayer) {
+    bool init(GJSearchObject* search) {
+        if(!LevelBrowserLayer::init(search))return false;
+        if(!search||search->m_searchType!=SearchType::MyLevels)return true;
+        auto menu=CCMenu::create();
+        auto sprite=ButtonSprite::create("DUO");
+        sprite->setScale(.68f);
+        menu->setPosition({68.f,23.f});
+        menu->setID("duo-browser");
+        menu->addChild(CCMenuItemSpriteExtra::create(sprite,this,menu_selector(DuoBrowser::openDuo)));
+        addChild(menu,1000);return true;
+    }
+    void openDuo(CCObject*){
+        duo::Action open=[](std::string cmd,std::string id,std::string){
+            if(cmd=="host"){
+                FLAlertLayer::create("Start Sharing","Edit a local level, then press DUO and Start Sharing.","OK")->show();
+                return;
+            }
+            if(id.size()!=10||id.find_first_not_of("0123456789abcdefABCDEF")!=std::string::npos){
+                FLAlertLayer::create("Duo","Enter a 10-character code.","OK")->show();return;
+            }
+            createQuickPopup("Join room?","Create a new local level for this room? An expired code can leave an empty level.","Back","Join",[id](auto*,bool ok){
+                if(!ok)return;
+                auto lvl=GameLevelManager::sharedState()->createNewLevel();
+                if(!lvl)return;
+                lvl->m_levelName="Duo Copy";
+                duo::launch=id;
+                auto scene=LevelEditorLayer::scene(lvl,false);
+                if(scene)CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(.35f,scene));
+                else duo::launch.clear();
+            });
+        };
+        duo::home(open,true);
     }
 };

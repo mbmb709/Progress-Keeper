@@ -6,6 +6,7 @@
 #include <random>
 using namespace geode::prelude;
 namespace duo {
+inline std::string launch;
 inline std::string hex(std::string s){
     std::string v;
     for(unsigned char c:s){v+="0123456789abcdef"[c>>4];v+="0123456789abcdef"[c&15];}
@@ -108,10 +109,14 @@ inline void recent(bool own,Action a,int page=0){
     if(page||i>4)p->btn(page?"Previous":"Next",189,24,[own,a,page]{recent(own,a,1-page);});
     p->show();
 }
-inline void home(Action a){
+inline void home(Action a,bool browser=false){
     auto p=Panel::open("Duo Editor",a);if(!p)return;
     p->text("Signed in locally as "+nick(),204,.38f);
-    p->op("Start Sharing",189,172,"host","-",220);
+    if(browser)p->op("Start Sharing",189,172,"host","-",220);
+    else{
+        p->op("Start Sharing",114,172,"host","-",166);
+        p->op("Recover",277,172,"recover","-",120);
+    }
     auto field=p->input(Mod::get()->getSettingValue<std::string>("room"),"Invitation code",130,10);
     field->setFilter("0123456789abcdefABCDEF");
     p->btn("Join",189,90,[field,a]{a("join",field->getString(),"");});
