@@ -40,11 +40,22 @@ class $modify(DuoUI, EditorUI) {
         schedule(schedule_selector(DuoUI::syncDuo),0.05f);
         return true;
     }
+    static void cleanDuo(std::string& s) {
+        auto first=s.find_first_not_of(" \r\n\t");
+        if(first==std::string::npos){s.clear();return;}
+        s.erase(0,first);
+        s.erase(s.find_last_not_of(" \r\n\t")+1);
+    }
+    static void normalizeDuo(std::string& s) {
+        cleanDuo(s);
+        while(s.ends_with(';')) s.pop_back();
+        cleanDuo(s);
+    }
     Counts scan() {
         Counts result; result.reserve(m_editorLayer->m_objects->count());
         for(auto o:CCArrayExt<GameObject*>(m_editorLayer->m_objects)){
             auto s=o->getSaveString(m_editorLayer);
-            if(s.ends_with(';')) s.pop_back();
+            normalizeDuo(s);
             if(!s.empty()) ++result[s];
         }
         return result;
@@ -61,6 +72,15 @@ class $modify(DuoUI, EditorUI) {
         if(f.active){stopDuo("Disconnected. Save your copy locally.");return;}
         f.url=Mod::get()->getSettingValue<std::string>("server");
         f.code=Mod::get()->getSettingValue<std::string>("room");
+        cleanDuo(f.url); cleanDuo(f.code);
+        while(f.url.ends_with('/'))f.url.pop_back();
+        if(f.url.ends_with("/sync"))f.url.resize(f.url.size()-5);
+        if(!f.url.starts_with("https://") && !f.url.starts_with("http://")){
+            stopDuo("Server URL must start with https:// or http://");return;
+        }
+        if(!f.code.empty() && (f.code.size()!=10 || f.code.find_first_not_of("0123456789abcdefABCDEF")!=std::string::npos)){
+            stopDuo("Join code: use 10 hex characters. Leave it empty to host.");return;
+        }
         if(!f.code.empty() && m_editorLayer->m_objects->count()){
             stopDuo("Join from an empty level only.");return;
         }
@@ -112,7 +132,7 @@ class $modify(DuoUI, EditorUI) {
             std::vector<GameObject*> gone;
             if(!remove.empty()) for(auto o:CCArrayExt<GameObject*>(m_editorLayer->m_objects)){
                 auto s=o->getSaveString(m_editorLayer);
-                if(s.ends_with(';')) s.pop_back();
+                normalizeDuo(s);
                 auto it=remove.find(s);
                 if(it!=remove.end() && it->second>0){--it->second;gone.push_back(o);}
             }
@@ -138,11 +158,34 @@ class $modify(DuoUI, EditorUI) {
         f.known=std::move(current);
         f.busy=true;
         web::WebRequest req;
+        req.header("Content-Type","text/plain; charset=utf-8");
+        req.header("X-Duo-Version","4");
         req.bodyString(body);
         f.task.spawn(req.post(f.url+"/sync"),[this](web::WebResponse response){
             auto& state=*m_fields.operator->();
             state.busy=false;
-            if(!response.ok()){stopDuo("Check server, room code or object limit.");return;}
+            if(!response.ok()){
+                int status=response.code();
+                auto error=response.string().unwrapOr("");
+                std::string reason="Check server and try again.";
+                if(status<=0)reason="Network error. Check Internet and Server URL.";
+                else if(status==404)reason="Server URL incomplete or access key invalid.";
+                else if(status==413)reason="Level data too large. Try a smaller copy.";
+                else if(status==429)reason="Server busy. Try again shortly.";
+                else if(status>=500)reason="Server unavailable. Retry in a moment.";
+                else if(error=="ROOM")reason="Room expired or missing. Ask host for a new code.";
+                else if(error=="FULL")reason="All rooms busy. Wait or join an existing room.";
+                else if(error=="LIMIT")reason="Room would exceed 100000 objects.";
+                else if(error=="HISTORY")reason="History full. Save and create a new room.";
+                else if(error=="REV")reason="Out of sync. Save and rejoin in a new level.";
+                else if(error=="HEADER")reason="Invalid request header. Check Join code.";
+                else if(error.starts_with("OBJECT ")){
+                    auto index=error.substr(7);
+                    if(index.size()<16 && index.find_first_not_of("0123456789")==std::string::npos)
+                        reason="Invalid object data at record "+index+". Test an empty level.";
+                }
+                stopDuo("HTTP "+std::to_string(status)+" - "+reason);return;
+            }
             std::istringstream in(response.string().unwrapOr(""));
             std::string code;
             int rev;

@@ -1,4 +1,4 @@
-# Duo Editor • beta 3
+# Duo Editor • beta 4
 
 Mod independent pentru Geometry Dash 2.2091, Geode 6.0.0, Windows x64 și Android 32/64. Nu necesită Editor Collab. Folosește copii de test și prieteni de încredere.
 
