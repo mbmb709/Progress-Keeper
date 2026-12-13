@@ -4,12 +4,19 @@
 #include <Geode/utils/web.hpp>
 #include <unordered_map>
 #include <sstream>
+#include "Panel.hpp"
 using namespace geode::prelude;
 using Counts = std::unordered_map<std::string,int>;
 class $modify(DuoUI, EditorUI) {
     struct Fields {
         async::TaskHolder<web::WebResponse> task;
         Counts known;
+        duo::Session session;
+        std::string token,retryBody,sentCmd;
+        int retries=0;
+        bool pull=false,restoreLdm=false,oldLdm=false;
+        float retryDelay=0;
+        CCNode* markers=nullptr;
         std::string url, code, pending;
         int rev=0;
         float elapsed=0;
@@ -37,6 +44,9 @@ class $modify(DuoUI, EditorUI) {
         label->setPosition({win.width*.5f,win.height-74.f});
         addChild(label,1001);
         m_fields->label=label;
+        auto markers=CCNode::create();
+        markers->setPosition({0,0});
+        addChild(markers,999);m_fields->markers=markers;
         schedule(schedule_selector(DuoUI::syncDuo),0.05f);
         return true;
     }
@@ -63,15 +73,58 @@ class $modify(DuoUI, EditorUI) {
     void stopDuo(std::string msg) {
         auto& f=*m_fields.operator->();
         f.active=false;
+        f.markers->removeAllChildrenWithCleanup(true);
+        f.known.clear(); f.retryBody.clear(); f.pending.clear(); f.queued.clear();
         f.label->setString("");
         FLAlertLayer::create("Duo Editor",msg,"OK")->show();
     }
     void toggleDuo(CCObject*) {
         auto& f=*m_fields.operator->();
-        if(f.busy){f.label->setString("Sync...");return;}
-        if(f.active){stopDuo("Disconnected. Save your copy locally.");return;}
+        duo::Action action=[this](std::string cmd,std::string arg,std::string extra){
+            auto& data=*m_fields.operator->();
+            if(cmd=="join"||cmd=="host"){
+                if(data.active)return;
+                if(cmd=="join"&&arg.empty()){stopDuo("Enter an invitation code.");return;}
+                startDuo(cmd=="host"?"":arg);return;
+            }
+            if(!data.active)return;
+            if(cmd=="save"){
+                if(data.queued.empty()&&data.pending.empty()){
+                    auto ok=m_editorLayer->saveLevel();
+                    Notification::create(ok?"Saved locally":"Save failed")->show();
+                }else Notification::create("Wait for import")->show();
+                return;
+            }
+            if(cmd=="test"||cmd=="ldm"){
+                if(!data.queued.empty()||!data.pending.empty()){Notification::create("Wait for import")->show();return;}
+                if(cmd=="ldm"){
+                    data.oldLdm=m_editorLayer->m_level->m_lowDetailModeToggled;
+                    data.restoreLdm=true;
+                    m_editorLayer->m_level->m_lowDetailModeToggled=true;
+                }
+                onPlaytest(m_playtestBtn);return;
+            }
+            auto& session=data.session;
+            if(session.cmd!="sync"){Notification::create("Action pending")->show();return;}
+            if(cmd=="meta"){
+                if(arg.empty()){Notification::create("Name required")->show();return;}
+                session.meta=duo::hex(arg)+" "+duo::hex(extra);
+                arg="-";
+            }
+            session.cmd=cmd;session.arg=arg;data.elapsed=5;
+            if(cmd=="leave"||cmd=="stop")deselectAll();
+        };
+        if(!f.active){duo::home(action);return;}
+        if(f.session.role.empty()){Notification::create("Connecting...")->show();return;}
+        duo::room(f.session,action,m_editorLayer->m_level->m_levelName,m_editorLayer->m_level->m_levelDesc);
+    }
+    void startDuo(std::string roomCode){
+        auto& f=*m_fields.operator->();
+        f.session=duo::Session{};
+        f.token=duo::token();f.retries=0;f.retryDelay=0;f.pull=!roomCode.empty();
+        f.retryBody.clear();
         f.url=Mod::get()->getSettingValue<std::string>("server");
-        f.code=Mod::get()->getSettingValue<std::string>("room");
+        f.code=roomCode;
         cleanDuo(f.url); cleanDuo(f.code);
         while(f.url.ends_with('/'))f.url.pop_back();
         if(f.url.ends_with("/sync"))f.url.resize(f.url.size()-5);
@@ -90,7 +143,23 @@ class $modify(DuoUI, EditorUI) {
     }
     void syncDuo(float dt) {
         auto& f=*m_fields.operator->();
-        if(!f.active || f.busy || m_editorLayer->m_playbackActive) return;
+        if(m_editorLayer->m_playbackActive)return;
+        if(f.restoreLdm){m_editorLayer->m_level->m_lowDetailModeToggled=f.oldLdm;f.restoreLdm=false;}
+        if(!f.active)return;
+        int idx=0;
+        for(auto const& u:f.session.people){
+            if(u.id==f.session.me||u.x=="-"||!u.online||!Mod::get()->getSettingValue<bool>("markers"))continue;
+            if(auto node=f.markers->getChildByTag(++idx)){
+                auto pt=m_editorLayer->m_objectLayer->convertToWorldSpace({float(std::atof(u.x.c_str())),float(std::atof(u.y.c_str()))});
+                node->setPosition(convertToNodeSpace(pt));
+            }
+        }
+        if(f.busy)return;
+        if(!f.retryBody.empty()){
+            f.retryDelay-=dt;
+            if(f.retryDelay<=0)sendDuo();
+            return;
+        }
         auto count=m_editorLayer->m_objects->count();
         if(count>100000){stopDuo("Limit 100000 objects.");return;}
         f.elapsed+=dt;
@@ -109,7 +178,7 @@ class $modify(DuoUI, EditorUI) {
             }
             f.cursor=end;
             if(end==f.queued.size()){
-                f.queued.clear(); f.cursor=0; f.label->setString(f.code.c_str());
+                f.queued.clear(); f.cursor=0; f.label->setString(f.session.role.c_str());
             } else f.label->setString((std::to_string(100*end/f.queued.size())+"%").c_str());
             return;
         }
@@ -145,27 +214,52 @@ class $modify(DuoUI, EditorUI) {
             f.queued=std::move(additions);
             f.pending.clear();
             if(!f.queued.empty()){f.label->setString("Loading"); return;}
-            f.label->setString(f.code.c_str());
+            f.label->setString(f.session.role.c_str());
         }
         if(f.elapsed<(count>20000?3.f:1.f)) return;
         f.elapsed=0;
-        auto current=scan();
-        std::string body=(f.code.empty()?"HOST":f.code)+" "+std::to_string(f.rev)+"\n";
-        for(auto const& [s,n]:f.known)
-            for(int i=current.contains(s)?current.at(s):0;i<n;++i) body+="-"+s+"\n";
-        for(auto const& [s,n]:current)
-            for(int i=f.known.contains(s)?std::max(0,f.known.at(s)):0;i<n;++i) body+="+"+s+"\n";
-        f.known=std::move(current);
+        auto& ss=f.session;
+        auto level=m_editorLayer->m_level;
+        std::string pos="- -";
+        auto obj=m_selectedObject;
+        if(!obj&&m_selectedObjects&&m_selectedObjects->count())obj=static_cast<GameObject*>(m_selectedObjects->objectAtIndex(0));
+        if(obj&&Mod::get()->getSettingValue<bool>("markers"))
+            pos=std::to_string(int(obj->getPositionX()))+" "+std::to_string(int(obj->getPositionY()));
+        std::string meta="- -";
+        if(f.code.empty())meta=duo::hex(level->m_levelName.empty()?"Untitled":level->m_levelName)+" "+duo::hex(level->m_levelDesc);
+        if(ss.cmd=="meta")meta=ss.meta;
+        f.sentCmd=ss.cmd;
+        std::string body=(f.code.empty()?"HOST":f.code)+" "+std::to_string(f.rev)+" "+f.token+" "+duo::nick()+" "+ss.cmd+" "+ss.arg+" "+pos+" "+meta+" "+std::to_string(std::max(0,level->m_songID))+" "+std::to_string(std::max(0,level->m_audioTrack))+" "+duo::randomID(16)+"\n";
+        ss.cmd="sync";ss.arg="-";
+        if(!f.pull){
+            auto current=scan();
+            std::string diff;
+            for(auto const& [s,n]:f.known)
+                for(int i=current.contains(s)?current.at(s):0;i<n;++i)diff+="-"+s+"\n";
+            for(auto const& [s,n]:current)
+                for(int i=f.known.contains(s)?std::max(0,f.known.at(s)):0;i<n;++i)diff+="+"+s+"\n";
+            if(ss.role=="Viewer"&&!diff.empty()){
+                stopDuo("Viewer edits are local only. Rejoin using an empty level.");return;
+            }
+            body+=diff;f.known=std::move(current);
+        }
+        f.retryBody=std::move(body);sendDuo();
+    }
+    void sendDuo(){
+        auto& f=*m_fields.operator->();
         f.busy=true;
         web::WebRequest req;
         req.header("Content-Type","text/plain; charset=utf-8");
-        req.header("X-Duo-Version","4");
-        req.bodyString(body);
-        f.task.spawn(req.post(f.url+"/sync"),[this](web::WebResponse response){
+        req.header("X-Duo-Version","5");
+        req.bodyString(f.retryBody);
+        f.task.spawn(req.post(f.url+"/v5"),[this](web::WebResponse response){
             auto& state=*m_fields.operator->();
             state.busy=false;
             if(!response.ok()){
                 int status=response.code();
+                if((status<=0||status>=500)&&state.retries<3&&Mod::get()->getSettingValue<bool>("recover")){
+                    state.retryDelay=float(1<<state.retries++);state.label->setString("Retrying...");return;
+                }
                 auto error=response.string().unwrapOr("");
                 std::string reason="Check server and try again.";
                 if(status<=0)reason="Network error. Check Internet and Server URL.";
@@ -173,6 +267,13 @@ class $modify(DuoUI, EditorUI) {
                 else if(status==413)reason="Level data too large. Try a smaller copy.";
                 else if(status==429)reason="Server busy. Try again shortly.";
                 else if(status>=500)reason="Server unavailable. Retry in a moment.";
+                else if(error=="BANNED")reason="Banned from this room.";
+                else if(error=="KICKED")reason="Access revoked. Ask for a new invite.";
+                else if(error=="LOCKED")reason="Host has locked the room.";
+                else if(error=="DENIED")reason="Action not permitted.";
+                else if(error=="READONLY")reason="You have read-only access.";
+                else if(error=="META")reason="Name or description too long.";
+                else if(error=="OBJECT")reason="Unsupported object data.";
                 else if(error=="ROOM")reason="Room expired or missing. Ask host for a new code.";
                 else if(error=="FULL")reason="All rooms busy. Wait or join an existing room.";
                 else if(error=="LIMIT")reason="Room would exceed 100000 objects.";
@@ -186,15 +287,51 @@ class $modify(DuoUI, EditorUI) {
                 }
                 stopDuo("HTTP "+std::to_string(status)+" - "+reason);return;
             }
+            state.retryBody.clear();state.retries=0;
+            if(state.sentCmd=="stop"||state.sentCmd=="leave"){stopDuo(state.sentCmd=="stop"?"Sharing stopped.":"Disconnected.");return;}
             std::istringstream in(response.string().unwrapOr(""));
-            std::string code;
-            int rev;
-            if(!(in>>code>>rev) || code.size()!=10 || rev<state.rev || in.get()!='\n'){
-                stopDuo("Bad server response.");return;
+            auto& ss=state.session;
+            std::string code,title,desc;
+            int rev,song,track,num;
+            auto was=ss.role;
+            if(!(in>>code>>rev>>ss.role>>ss.me>>ss.edit>>ss.view>>ss.admin>>ss.locked>>ss.hidden>>title>>desc>>song>>track>>num)
+                ||code.size()!=10||rev<state.rev||num<0||num>32||in.get()!='\n'){
+                stopDuo("Invalid room data.");return;
             }
-            state.code=code; state.rev=rev;
+            ss.people.clear();
+            state.markers->removeAllChildrenWithCleanup(true);
+            int k=0,live=0;
+            for(int i=0;i<num;i++){
+                duo::Person u;
+                if(!(in>>u.id>>u.name>>u.role>>u.online>>u.x>>u.y)||in.get()!='\n'){
+                    stopDuo("Invalid user list.");return;
+                }
+                ss.people.push_back(u);
+                if(u.online)++live;
+                if(u.id!=ss.me&&u.online&&u.x!="-"&&Mod::get()->getSettingValue<bool>("markers")){
+                    auto mark=CCNode::create();
+                    auto l=CCLabelBMFont::create(u.name.c_str(),"bigFont.fnt");
+                    l->setScale(.32f);l->setPosition({0.f,20.f});mark->addChild(l);
+                    auto ring=CCLabelBMFont::create("[   ]","bigFont.fnt");
+                    ring->setScale(.66f);ring->setColor({60,240,255});mark->addChild(ring);
+                    mark->setPosition({-999.f,-999.f});state.markers->addChild(mark,1,++k);
+                }
+            }
+            auto level=m_editorLayer->m_level;
+            auto name=duo::unhex(title);
+            if(name.empty()||name.size()>80||desc.size()>1024){stopDuo("Invalid details.");return;}
+            if(!(state.code.empty()&&ss.role=="Host")){
+                level->m_levelName=name;level->m_levelDesc=duo::unhex(desc);
+                level->m_songID=song;level->m_audioTrack=track;
+            }
+            if(was.empty()||state.sentCmd=="meta")duo::remember(code,name,ss.role=="Host");
+            state.code=code;state.rev=rev;
             std::getline(in,state.pending,'\0');
-            state.label->setString(code.c_str());
+            state.pull=false;
+            auto label=ss.role+" / "+std::to_string(live)+" online";
+            state.label->setString(label.c_str());
+            if(was!=ss.role)Notification::create("Role: "+ss.role)->show();
+            if(state.sentCmd!="sync")Notification::create("Updated")->show();
         });
     }
 };
