@@ -14,6 +14,180 @@
 #include <Geode/ui/Popup.hpp>
 using namespace geode::prelude;
 
+#include <Geode/modify/GJGameLevel.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/GameObject.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+namespace drill {
+bool selected=false, layout=false, showStats=true, checkpoints=false;
+int limit=0, rate=3;
+constexpr float speeds[]={.25f,.5f,.75f,1.f,1.25f,1.5f,2.f};
+PlayLayer* active=nullptr;
+GJGameLevel* scratch=nullptr;
+int hits=0;
+float protection=0, timer=0;
+bool finished=false;
+void reset() { hits=0; protection=timer=0; finished=false; }
+void clear(PlayLayer* layer) {
+    if(layer==active) { active=nullptr; scratch=nullptr; reset(); }
+}
+class Tools : public geode::Popup {
+    CCLabelBMFont *values[6]{};
+    CCMenu* controls=nullptr;
+    CCLabelBMFont* footer=nullptr;
+    void refresh() {
+        controls->setVisible(selected);
+        controls->setEnabled(selected);
+        values[0]->setString(limit ? fmt::format("{}",limit).c_str() : "OFF");
+        values[1]->setString(fmt::format("{:.2f}x",speeds[rate]).c_str());
+        values[2]->setString(layout?"ON":"OFF");
+        values[3]->setString(showStats?"ON":"OFF");
+        values[4]->setString(checkpoints?"ON":"OFF");
+        bool later=PlayLayer::get() && (selected!=(active!=nullptr));
+        footer->setString(later?"Mode changes on next level entry":selected?"Practice - No progress or credit":"Normal - Training tools off");
+        footer->limitLabelWidth(310,.46f,.2f);
+        footer->setColor(selected?ccColor3B{255,201,80}:ccColor3B{124,255,158});
+    }
+    void action(CCObject* s) {
+        int tag=static_cast<CCNode*>(s)->getTag();
+        switch(tag) {
+            case 20: selected=true;break;
+            case 21: selected=false;break;
+            case 1: limit=std::max(0,limit-1);break;
+            case 2: limit=std::min(10,limit+1);break;
+            case 3: rate=std::max(0,rate-1);break;
+            case 4: rate=std::min(6,rate+1);break;
+            case 5: case 6: layout=!layout;break;
+            case 7: case 8: showStats=!showStats;break;
+            case 9: case 10: checkpoints=!checkpoints;break;
+        }
+        refresh();
+    }
+    bool build() {
+        if(!Popup::init(342,268)) return false;
+        setTitle("Demon Debt");
+        auto text=[](CCNode* parent,const char* str,float x,float y,float scale) {
+            auto label=CCLabelBMFont::create(str,"bigFont.fnt");
+            label->setScale(scale); label->setPosition({x,y}); parent->addChild(label);
+            return label;
+        };
+        auto add=[&](CCMenu* menu,CCNode* sprite,int tag,float x,float y) {
+            auto item=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(Tools::action));
+            item->setTag(tag); item->setPosition({x,y}); menu->addChild(item);
+        };
+        for(int i=0;i<2;++i) {
+            auto b=ButtonSprite::create(i?"Normal":"Practice");
+            b->setScale(.73f);
+            add(m_buttonMenu,b,20+i,105.f+132*i,209);
+        }
+        controls=CCMenu::create(); controls->setPosition({0,0}); m_mainLayer->addChild(controls,5);
+        const char* labels[]={"Noclip hits","Speed","Layout","Hit counter","Checkpoints"};
+        for(int i=0;i<5;++i) {
+            float y=171-29*i;
+            auto label=text(m_mainLayer,labels[i],26,y,.45f);
+            label->setAnchorPoint({0,.5f});
+            values[i]=text(m_mainLayer,"OFF",242,y,.44f);
+            values[i]->setColor({119,228,255});
+            for(int j=0;j<2;++j) {
+                auto a=CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+                a->setFlipX(j==1); a->setScale(.52f);
+                add(controls,a,1+i*2+j,181.f+122*j,y);
+            }
+        }
+        footer=text(m_mainLayer,"",171,22,.45f);
+        refresh(); return true;
+    }
+public:
+    static void open() {
+        auto p=new Tools;
+        if(p->build()) { p->autorelease();p->show(); } else delete p;
+    }
+};
+class FloatButton : public CCObject {
+public:
+    void tap(CCObject*) {
+        if(auto p=PlayLayer::get(); p && !p->m_isPaused && !p->m_hasCompletedLevel) return;
+        Tools::open();
+    }
+    void poll(float) {
+        auto d=CCDirector::sharedDirector();
+        auto scene=d->getRunningScene();
+        if(!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;
+        auto p=PlayLayer::get();
+        bool round=p && !p->m_isPaused && !p->m_hasCompletedLevel;
+        auto menu=scene->getChildByID("mbmb709.demon-debt/tools");
+        if(round) { if(menu) menu->setVisible(false); return; }
+        if(!menu) {
+            auto m=CCMenu::create(); m->setPosition({0,0});
+            m->setID("mbmb709.demon-debt/tools");
+            auto icon=GJDifficultySprite::create(6,GJDifficultyName::Short);
+            icon->setScale(.82f);
+            auto btn=CCMenuItemSpriteExtra::create(icon,this,menu_selector(FloatButton::tap));
+            auto size=d->getWinSize();
+            btn->setPosition({size.width-23,size.height*.68f}); m->addChild(btn);
+            scene->addChild(m,1000);menu=m;
+        }
+        menu->setVisible(true);
+    }
+    static void start() {
+        static auto instance=new FloatButton;
+        static bool started=false;
+        if(started) return;
+        started=true;
+        CCDirector::sharedDirector()->getScheduler()->scheduleSelector(schedule_selector(FloatButton::poll),instance,.08f,false);
+    }
+};
+GJGameLevel* temporary(GJGameLevel* src) {
+    auto l=GJGameLevel::create();
+    l->copyLevelInfo(src);
+    l->m_levelString=src->m_levelString;
+    l->m_levelName=src->m_levelName;
+    l->m_levelID=src->m_levelID.value();
+    l->m_levelType=src->m_levelType;
+    l->m_levelLength=src->m_levelLength;
+    l->m_audioTrack=src->m_audioTrack;
+    l->m_songID=src->m_songID;
+    l->m_songIDs=src->m_songIDs; l->m_sfxIDs=src->m_sfxIDs;
+    l->m_levelVersion=src->m_levelVersion; l->m_gameVersion=src->m_gameVersion;
+    l->m_enablePlatformerSave=false;
+    return l;
+}
+}
+class $modify(DrillScores,GJGameLevel) {
+    void savePercentage(int p,bool practice,int clicks,int attempts,bool valid) {
+        if(this!=drill::scratch) GJGameLevel::savePercentage(p,practice,clicks,attempts,valid);
+    }
+    void saveNewScore(int value,int type,int ticks,int clicks,int coins,std::string inputs,bool save) {
+        if(this!=drill::scratch) GJGameLevel::saveNewScore(value,type,ticks,clicks,coins,inputs,save);
+    }
+};
+class $modify(DrillClock,GJBaseGameLayer) {
+    void update(float dt) {
+        if(drill::active==this && !drill::active->m_isPaused) {
+            dt*=drill::speeds[drill::rate];
+            drill::protection-=dt;
+            drill::timer+=dt;
+        }
+        GJBaseGameLayer::update(dt);
+    }
+};
+class $modify(DrillLayout,GameObject) {
+    void setVisible(bool visible) {
+        if(visible && drill::active && drill::layout && m_isDecoration && !m_isTrigger) visible=false;
+        GameObject::setVisible(visible);
+    }
+};
+class $modify(DrillPause,PauseLayer) {
+    void onNormalMode(CCObject* s) {
+        if(drill::active) {
+            drill::selected=false;
+            FLAlertLayer::create("Normal","Exit and enter the level again for a clean run.","OK")->show();
+            return;
+        }
+        PauseLayer::onNormalMode(s);
+    }
+};
+
 namespace debt {
 int last = 0, balance = -1;
 bool shown = false;
@@ -244,6 +418,7 @@ class $modify(DebtMenu, MenuLayer) {
     void afterMenuSetup(float) { syncModsButton(); }
     bool init() {
         if(!MenuLayer::init()) return false;
+        drill::FloatButton::start();
         debt::sync();
         debt::manage();
         syncModsButton();
@@ -363,21 +538,92 @@ class $modify(DebtInfo,LevelInfoLayer) {
     void onEdit(CCObject* s) { if(!debt::block()) LevelInfoLayer::onEdit(s); }
 };
 class $modify(DebtPlay,PlayLayer) {
-    struct Fields { int candidate=0; bool leaving=false; };
+    struct Fields {
+        int candidate=0;
+        bool leaving=false;
+        bool practice=false;
+        Ref<GJGameLevel> session;
+        CCLabelBMFont* hud=nullptr;
+    };
     bool init(GJGameLevel* l,bool skip) {
         bool eligible=debt::fresh(l);
-        if(!PlayLayer::init(l,skip)) return false;
-        if(eligible) m_fields->candidate=l->m_levelID.value();
+        bool practice=drill::selected && !skip && l && l->m_levelType!=GJLevelType::Editor && (!debt::locked() || eligible);
+        m_fields->practice=practice;
+        if(practice) {
+            l=drill::temporary(l);
+            m_fields->session=l;
+            drill::reset(); drill::scratch=l; drill::active=this;
+        }
+        if(!PlayLayer::init(l,skip)) { drill::clear(this); return false; }
+        if(practice) {
+            m_isPracticeMode=true;
+            auto size=CCDirector::sharedDirector()->getWinSize();
+            auto label=CCLabelBMFont::create("PRACTICE","bigFont.fnt");
+            label->setScale(.36f); label->setColor({255,204,102});
+            label->setPosition({size.width/2, size.height-31});
+            addChild(label,1000); m_fields->hud=label;
+            schedule(schedule_selector(DebtPlay::practiceTick),.1f);
+        } else if(eligible) m_fields->candidate=l->m_levelID.value();
         schedule(schedule_selector(DebtPlay::checkDebt),.25f);
         return true;
     }
+    void practiceTick(float) {
+        if(drill::active!=this || m_isPaused || m_fields->leaving) return;
+        if(drill::finished) {
+            m_fields->leaving=true;
+            Notification::create("Practice finished - no save",NotificationIcon::Info)->show();
+            onQuit();
+            return;
+        }
+        if(drill::checkpoints && !m_isPlatformer && drill::timer>=4.f && m_player1 && !m_player1->m_isDead) {
+            drill::timer=0;
+            queueCheckpoint();
+        }
+        auto t=drill::showStats ? fmt::format("PRACTICE   {:.2f}x   Hits {}/{}",drill::speeds[drill::rate],drill::hits,drill::limit) : std::string("PRACTICE");
+        m_fields->hud->setString(t.c_str());
+    }
+    void togglePracticeMode(bool enable) {
+        if(m_fields->practice && !enable) return;
+        PlayLayer::togglePracticeMode(enable);
+    }
+    void resetLevel() {
+        if(m_fields->practice) {
+            drill::reset();
+            m_isPracticeMode=true;
+        }
+        PlayLayer::resetLevel();
+    }
+    void destroyPlayer(PlayerObject* p,GameObject* hazard) {
+        if(drill::active==this && hazard && hazard!=m_anticheatSpike && drill::limit>0 && p && !p->m_isDead) {
+            if(drill::protection>0) return;
+            if(drill::hits<drill::limit) {
+                ++drill::hits;
+                drill::protection=.35f;
+                return;
+            }
+        }
+        PlayLayer::destroyPlayer(p,hazard);
+    }
+    void playEndAnimationToPos(CCPoint pos) {
+        if(m_fields->practice) { drill::finished=true;return; }
+        PlayLayer::playEndAnimationToPos(pos);
+    }
+    void playPlatformerEndAnimationToPos(CCPoint pos,bool instant) {
+        if(m_fields->practice) { drill::finished=true;return; }
+        PlayLayer::playPlatformerEndAnimationToPos(pos,instant);
+    }
+    void onExit() {
+        PlayLayer::onExit();
+        drill::clear(this);
+    }
     void checkDebt(float) {
-        if(!m_fields->leaving && !m_fields->candidate && !m_hasCompletedLevel && debt::locked()) {
+        if(!m_fields->practice && !m_fields->leaving && !m_fields->candidate && !m_hasCompletedLevel && debt::locked()) {
             m_fields->leaving=true;
             onQuit();
         }
     }
     void levelComplete() {
+        if(m_fields->practice) { drill::finished=true;return; }
         int id=m_fields->candidate;
         bool valid=id && !m_isPracticeMode && !m_isTestMode && debt::demon(m_level)
             && id==m_level->m_levelID.value() && !Mod::get()->hasSavedValue(debt::key(id));
