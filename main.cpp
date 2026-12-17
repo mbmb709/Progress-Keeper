@@ -171,7 +171,7 @@ class Tools : public geode::Popup {
         values[3]->setString(showStats?"ON":"OFF");
         values[4]->setString(checkpoints?"ON":"OFF");
         for(int i=0;i<5;++i) { values[i]->setVisible(selected); captions[i]->setVisible(selected); }
-        captions[5]->setVisible(selected);
+        captions[5]->setVisible(true);
         bool later=PlayLayer::get() && (selected!=(active!=nullptr));
         footer->setString(later?(selected?"Practice starts on Resume":"Re-enter for a clean Normal run"):selected?"Practice - No progress or credit":"Normal - Training tools off");
         if(selected && active && active==PlayLayer::get()) {
@@ -186,7 +186,7 @@ class Tools : public geode::Popup {
         if(tag>=11 && tag<=13) {
             auto p=PlayLayer::get();
             if(!selected || !p || p!=active || !p->m_isPracticeMode || p->m_isPlatformer || !p->m_isPaused) {
-                FLAlertLayer::create("StartPos","Enter a classic level in Practice, then pause where you want to start.","OK")->show();
+                FLAlertLayer::create("StartPos","Select Practice in this panel, resume a classic level, then pause and tap Set Here.","OK")->show();
                 return;
             }
             if(tag==12 && !startPos.valid(p)) {
@@ -223,7 +223,7 @@ class Tools : public geode::Popup {
     }
     bool build() {
         if(!Popup::init(358,294)) return false;
-        setTitle("Demon Debt 1.3.0");
+        setTitle("Demon Debt 1.3.1");
         auto text=[](CCNode* parent,const char* str,float x,float y,float scale) {
             auto label=CCLabelBMFont::create(str,"bigFont.fnt");
             label->setScale(scale); label->setPosition({x,y}); parent->addChild(label);
@@ -232,7 +232,7 @@ class Tools : public geode::Popup {
         auto add=[&](CCMenu* menu,CCNode* sprite,int tag,float x,float y) {
             auto item=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(Tools::action));
             item->setTag(tag); item->setPosition({x,y}); menu->addChild(item);
-            if(tag<20) controls.push_back(item);
+            if(tag<=10) controls.push_back(item);
         };
         for(int i=0;i<2;++i) {
             auto b=ButtonSprite::create(i?"Normal":"Practice");
@@ -242,7 +242,7 @@ class Tools : public geode::Popup {
 
         const char* labels[]={"Noclip hits","Speed","Layout","Hit counter","Checkpoints"};
         for(int i=0;i<5;++i) {
-            float y=198-29*i;
+            float y=157-28*i;
             auto label=text(m_mainLayer,labels[i],26,y,.45f);
             captions[i]=label;
             label->setAnchorPoint({0,.5f});
@@ -254,16 +254,17 @@ class Tools : public geode::Popup {
                 add(m_buttonMenu,a,1+i*2+j,181.f+122*j,y);
             }
         }
-        captions[5]=text(m_mainLayer,"StartPos",26,51,.43f);
+        captions[5]=text(m_mainLayer,"StartPos",18,194,.43f);
+        captions[5]->setColor({255,211,81});
         captions[5]->setAnchorPoint({0,.5f});
         const char* actions[]={"Set Here","Go","Clear"};
-        float xs[]={158,232,299};
+        float xs[]={151,232,303};
         for(int i=0;i<3;++i) {
             auto b=ButtonSprite::create(actions[i]);
-            b->setScale(.52f);
-            add(m_buttonMenu,b,11+i,xs[i],51);
+            b->setScale(.6f);
+            add(m_buttonMenu,b,11+i,xs[i],194);
         }
-        footer=text(m_mainLayer,"",179,20,.43f);
+        footer=text(m_mainLayer,"",179,18,.43f);
         refresh(); return true;
     }
 public:
@@ -344,6 +345,12 @@ class $modify(DrillPause,PauseLayer) {
         auto size=CCDirector::sharedDirector()->getWinSize();
         button->setPosition({size.width-23,size.height*.68f});
         menu->addChild(button);
+        auto shortcut=ButtonSprite::create("StartPos");
+        shortcut->setScale(.57f);
+        auto start=CCMenuItemSpriteExtra::create(shortcut,this,menu_selector(DrillPause::openDrillPanel));
+        start->setID("mbmb709.demon-debt/startpos");
+        start->setPosition({size.width-53.f,size.height*.68f-42.f});
+        menu->addChild(start);
         addChild(menu,1000);
     }
     void onNormalMode(CCObject* s) {
