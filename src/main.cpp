@@ -122,7 +122,7 @@ class $modify(DebtPlay,PlayLayer) {
         return true;
     }
     void checkDay(float) {
-        if(!m_fields->eligible && balance()<0) {
+        if(balance()<0 && !m_fields->eligible && !m_hasCompletedLevel) {
             unschedule(schedule_selector(DebtPlay::checkDay));
             onQuit();
         }
