@@ -224,15 +224,38 @@ void browse() {
 }
 }
 class $modify(DebtMenu, MenuLayer) {
+    struct Fields { Ref<CCMenuItem> lockedButton; };
+    void syncModsButton() {
+        auto& blocked=m_fields->lockedButton;
+        if(debt::balance>=0) {
+            if(blocked) {
+                blocked->setEnabled(true);
+                blocked=nullptr;
+            }
+            return;
+        }
+        auto node=getChildByIDRecursive("geode.loader/geode-button");
+        if(!node) node=getChildByIDRecursive("geode-button");
+        auto button=typeinfo_cast<CCMenuItem*>(node);
+        if(button && button->isEnabled()) {
+            blocked=button;
+            button->setEnabled(false);
+        }
+    }
+    void afterMenuSetup(float) { syncModsButton(); }
     bool init() {
         if(!MenuLayer::init()) return false;
         debt::sync();
         debt::manage();
+        syncModsButton();
+        scheduleOnce(schedule_selector(DebtMenu::afterMenuSetup),0.f);
         schedule(schedule_selector(DebtMenu::tickDebt),.5f);
         return true;
     }
     void tickDebt(float) {
-        if(debt::sync() || !debt::shown) {
+        bool changed=debt::sync();
+        syncModsButton();
+        if(changed || !debt::shown) {
             debt::manage();
             debt::shown=true;
             debt::popup();
