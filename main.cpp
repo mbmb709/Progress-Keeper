@@ -10,6 +10,9 @@
 #include <Geode/modify/AccountLayer.hpp>
 #include <chrono>
 #include <ctime>
+#include <set>
+#include <algorithm>
+#include <Geode/ui/Popup.hpp>
 using namespace geode::prelude;
 
 namespace debt {
@@ -60,6 +63,112 @@ bool sync() {
 }
 bool locked() { sync(); return balance<0; }
 std::string value() { return (balance>0 ? "+" : "") + std::to_string(balance); }
+using IDs=std::set<std::string>;
+constexpr auto dib="hiimjustin000.demons_in_between";
+bool asked=false;
+bool pending=false;
+void keep(IDs& allowed,std::string id) {
+    if(!allowed.insert(id).second) return;
+    if(auto m=Loader::get()->getInstalledMod(id))
+        for(auto const& d:m->getMetadata().getDependencies()) keep(allowed,d.getID());
+}
+void manage() {
+    auto self=Mod::get();
+    auto rec=self->getSavedValue<std::string>("recorder","");
+    bool restrictMods=balance<0 && !rec.empty() && !self->getSettingValue<bool>("restore");
+    IDs allowed;
+    keep(allowed,std::string(self->getID()));
+    keep(allowed,dib);
+    keep(allowed,"geode.node-ids");
+    if(!rec.empty()) keep(allowed,rec);
+    bool changed=false,failed=false;
+    for(auto m:Loader::get()->getAllMods()) {
+        if(!m || m->isInternal() || m==self) continue;
+        std::string id(m->getID());
+        auto flag="paused-"+id;
+        bool ours=self->getSavedValue<bool>(flag,false);
+        if(restrictMods && !allowed.count(id)) {
+            if(!m->shouldLoad()) continue;
+            if(m->disable()) {
+                self->setSavedValue(flag,true);
+                changed=true;
+            } else failed=true;
+        } else if(ours) {
+            if(!m->shouldLoad()) {
+                if(!m->enable()) { failed=true; continue; }
+                changed=true;
+            }
+            self->setSavedValue(flag,false);
+        }
+    }
+    if(changed) {
+        save();
+        pending=true;
+    }
+    if(failed) Notification::create("Check pending mod changes in Geode",NotificationIcon::Info)->show();
+}
+class RecorderChoice : public geode::Popup {
+    std::vector<std::pair<std::string,std::string>> list;
+    size_t index=0;
+    CCLabelBMFont* nameLabel=nullptr;
+    CCLabelBMFont* idLabel=nullptr;
+    void refresh() {
+        nameLabel->setString(list[index].first.c_str());
+        nameLabel->limitLabelWidth(224,0.64f,0.15f);
+        idLabel->setString(list[index].second.c_str());
+        idLabel->limitLabelWidth(224,0.5f,0.12f);
+    }
+    void moveChoice(CCObject* sender) {
+        index=(index+list.size()+static_cast<CCNode*>(sender)->getTag())%list.size();
+        refresh();
+    }
+    void confirm(CCObject* s) {
+        Mod::get()->setSavedValue("recorder",list[index].second);
+        save();
+        manage();
+        onClose(s);
+    }
+    bool setupChoice() {
+        if(!Popup::init(360,215)) return false;
+        setTitle("Choose your recorder");
+        for(auto m:Loader::get()->getAllMods()) {
+            if(!m || m->isInternal() || m==Mod::get() || m->getID()==dib || m->getID()=="geode.node-ids") continue;
+            std::string name(m->getName()), id(m->getID());
+            list.emplace_back(name,id);
+        }
+        std::sort(list.begin(),list.end());
+        list.emplace_back("No recorder","none");
+        auto previous=Mod::get()->getSavedValue<std::string>("recorder","");
+        for(size_t i=0;i<list.size();++i) {
+            auto const& [n,id]=list[i];
+            if(id==previous || (previous.empty() && (n.find("Record")!=std::string::npos || id.find("completion")!=std::string::npos))) {index=i;break;}
+        }
+        auto label=[&](const char* text,float y,float scale) {
+            auto l=CCLabelBMFont::create(text,"bigFont.fnt");
+            l->setPosition({180,y}); l->setScale(scale); m_mainLayer->addChild(l); return l;
+        };
+        label("Keep this mod and Demons In Between",161,.39f);
+        nameLabel=label("",125,.6f);
+        idLabel=label("",102,.4f);
+        label("Other mods pause in debt after restart.",72,.38f);
+        for(int dir:{-1,1}) {
+            auto icon=CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+            icon->setFlipX(dir>0); icon->setScale(.75f);
+            auto btn=CCMenuItemSpriteExtra::create(icon,this,menu_selector(RecorderChoice::moveChoice));
+            btn->setTag(dir); btn->setPosition({180.f+dir*148.f,115}); m_buttonMenu->addChild(btn);
+        }
+        auto ok=CCMenuItemSpriteExtra::create(ButtonSprite::create("Apply"),this,menu_selector(RecorderChoice::confirm));
+        ok->setPosition({180,34}); m_buttonMenu->addChild(ok);
+        refresh(); return true;
+    }
+public:
+    static void open() {
+        auto p=new RecorderChoice;
+        if(p->setupChoice()) { p->autorelease(); p->show(); }
+        else delete p;
+    }
+};
+
 void popup() {
     sync();
     auto msg = balance<0 ? fmt::format("Finish <cr>{}</c> new Demon{} to unlock GD.",-balance,balance==-1?"":"s") :
@@ -77,6 +186,7 @@ void popup() {
     label->setColor(balance<0 ? ccColor3B{255,85,80}:ccColor3B{110,255,140});
     label->limitLabelWidth(78.f,1.f,.35f);
     alert->m_mainLayer->addChild(label,10);
+    alert->setID("demon-debt-status");
     alert->show();
 }
 bool block() {
@@ -84,8 +194,9 @@ bool block() {
     popup(); return true;
 }
 bool demon(GJGameLevel* l) {
-    return l && (l->m_levelType==GJLevelType::Saved || l->m_levelType==GJLevelType::SearchResult)
-        && l->m_levelID.value()>0 && l->m_demon.value()!=0 && l->m_stars.value()==10;
+    return l && l->m_levelType!=GJLevelType::Main && l->m_levelType!=GJLevelType::Editor
+        && l->m_levelID.value()>0 && l->m_stars.value()==10
+        && (l->m_demon.value()!=0 || int(l->m_difficulty)>=6);
 }
 std::string key(int id) { return "clear-"+std::to_string(id); }
 bool fresh(GJGameLevel* l) {
@@ -102,8 +213,8 @@ void filter(GJSearchObject* q) {
     if (!q) return;
     q->m_searchType=SearchType::Search;
     q->m_difficulty="-2";
-    q->m_uncompletedFilter=true;
-    q->m_starFilter=true;
+    q->m_uncompletedFilter=false;
+    q->m_starFilter=false;
     q->m_completedFilter=q->m_noStarFilter=false;
 }
 void browse() {
@@ -116,13 +227,29 @@ class $modify(DebtMenu, MenuLayer) {
     bool init() {
         if(!MenuLayer::init()) return false;
         debt::sync();
+        debt::manage();
         schedule(schedule_selector(DebtMenu::tickDebt),.5f);
         return true;
     }
     void tickDebt(float) {
         if(debt::sync() || !debt::shown) {
+            debt::manage();
             debt::shown=true;
             debt::popup();
+            return;
+        }
+        auto scene=CCDirector::sharedDirector()->getRunningScene();
+        if(!scene || scene->getChildByID("demon-debt-status")) return;
+        auto self=Mod::get();
+        if(!debt::asked && !self->getSettingValue<bool>("restore") &&
+            ((debt::balance<0 && self->getSavedValue<std::string>("recorder","").empty()) ||
+            self->getSettingValue<bool>("choose"))) {
+            debt::asked=true;
+            self->setSettingValue<bool>("choose",false);
+            debt::RecorderChoice::open();
+        } else if(debt::pending) {
+            debt::pending=false;
+            FLAlertLayer::create("Restart Geode","Restart to apply mod changes. Only mods paused by Demon Debt are restored at zero.","OK")->show();
         }
     }
     void onPlay(CCObject* s) {
@@ -191,9 +318,12 @@ class $modify(DebtSearch,LevelSearchLayer) {
     }
     void onSearchUser(CCObject* s) { if(!debt::block()) LevelSearchLayer::onSearchUser(s); }
     GJSearchObject* getSearchObject(SearchType type, std::string query) {
-        auto q=LevelSearchLayer::getSearchObject(type,query);
-        if(debt::locked()) debt::filter(q);
-        return q;
+        auto original=LevelSearchLayer::getSearchObject(type,query);
+        if(!debt::locked() || !original) return original;
+        auto clean=GJSearchObject::create(SearchType::Search,original->m_searchQuery);
+        debt::filter(clean);
+        if(original->m_difficulty=="-2") clean->m_demonFilter=original->m_demonFilter;
+        return clean;
     }
 };
 class $modify(DebtBrowser,LevelBrowserLayer) {
@@ -205,18 +335,13 @@ class $modify(DebtBrowser,LevelBrowserLayer) {
         if(debt::locked()) debt::filter(q);
         LevelBrowserLayer::loadPage(q);
     }
-    void loadLevelsFinished(CCArray* levels,char const* key,int type) {
-        if(!levels || !debt::locked()) return LevelBrowserLayer::loadLevelsFinished(levels,key,type);
-        auto filtered=CCArray::create();
-        for(auto obj: CCArrayExt<CCObject*>(levels)) {
-            if(debt::fresh(typeinfo_cast<GJGameLevel*>(obj))) filtered->addObject(obj);
-        }
-        LevelBrowserLayer::loadLevelsFinished(filtered,key,type);
-    }
 };
 class $modify(DebtInfo,LevelInfoLayer) {
     void onPlay(CCObject* s) {
-        if(debt::locked() && !debt::fresh(m_level)) return debt::popup();
+        if(debt::locked() && !debt::fresh(m_level)) {
+            FLAlertLayer::create("Demon Debt",debt::demon(m_level) ? "Already completed. Pick another Demon." : "Choose a rated online Demon.","OK")->show();
+            return;
+        }
         LevelInfoLayer::onPlay(s);
     }
     void onGarage(CCObject* s) { if(!debt::block()) LevelInfoLayer::onGarage(s); }
@@ -246,6 +371,7 @@ class $modify(DebtPlay,PlayLayer) {
             debt::sync();
             Mod::get()->setSavedValue(debt::key(id),true);
             ++debt::balance;
+            if(debt::balance==0) debt::manage();
             debt::save();
             m_fields->candidate=0;
             Notification::create("Demon +1   |   "+debt::value(),NotificationIcon::Success)->show();

@@ -6,7 +6,21 @@
   },
   "id": "mbmb709.demon-debt",
   "name": "Demon Debt",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "developer": "mbmb709",
-  "description": "Beat a new demon each day or pay back your debt."
+  "description": "Beat a new demon each day or pay back your debt.",
+  "settings": {
+    "choose": {
+      "type": "bool",
+      "name": "Choose recorder again",
+      "description": "Enable and restart to select a different recorder.",
+      "default": false
+    },
+    "restore": {
+      "type": "bool",
+      "name": "Restore paused mods",
+      "description": "Enable before uninstalling. Return to the main menu and restart to restore your mods.",
+      "default": false
+    }
+  }
 }
