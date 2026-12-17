@@ -180,8 +180,11 @@ class $modify(DebtCreator,CreatorLayer) {
 };
 class $modify(DebtSearch,LevelSearchLayer) {
     void toggleDifficulty(CCObject* s) {
-        if(debt::locked()) {
-            Notification::create("Demon filter locked",NotificationIcon::Info)->show();
+        auto button = typeinfo_cast<CCNode*>(s);
+        bool demon = button && (button->getID() == "demon-filter-button" ||
+            (button->getID().empty() && (button->getTag() == 6 || button->getTag() == -2)));
+        if(debt::locked() && !demon) {
+            Notification::create("Select Demon while in debt",NotificationIcon::Info)->show();
             return;
         }
         LevelSearchLayer::toggleDifficulty(s);
