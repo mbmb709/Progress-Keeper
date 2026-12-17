@@ -32,7 +32,7 @@ bool scaled=false;
 void clock(bool enabled) {
     auto scheduler=CCDirector::sharedDirector()->getScheduler();
     if(enabled) {
-        if(!scaled) originalScale=scheduler->getTimeScale();
+        if(!scaled) { originalScale=scheduler->getTimeScale(); if(!(originalScale>0.f && originalScale<=4.f)) originalScale=1.f; }
         scheduler->setTimeScale(originalScale*speeds[rate]);
         scaled=true;
     } else if(scaled) {
@@ -46,6 +46,70 @@ bool deco(GameObject* o) {
 void reset() { hits=0; protection=timer=0; finished=false; }
 void clear(PlayLayer* layer) {
     if(layer==active) { clock(false); active=nullptr; scratch=nullptr; reset(); }
+}
+bool requestedNative=false;
+bool ending=false;
+void bind(PlayLayer* layer) {
+    if(!layer || !layer->m_level || active==layer || layer->m_hasCompletedLevel ||
+       layer->m_level->m_levelType==GJLevelType::Editor) return;
+    if(active) clear(active);
+    active=layer;
+    scratch=layer->m_level;
+    requestedNative=false;
+    ending=false;
+    reset();
+}
+bool absorb() {
+    if(limit<=0 || finished) return false;
+    if(protection>0) return true;
+    if(hits>=limit) return false;
+    ++hits;
+    protection=.35f;
+    return true;
+}
+void step(PlayLayer* p,float dt) {
+    if(active && active!=p) clear(active);
+    if(!p || !p->isRunning() || p->m_isPaused || p->m_hasCompletedLevel) {
+        if(scaled) clock(false);
+        return;
+    }
+    if(!p->m_level || !p->m_player1 || !p->m_uiLayer) return;
+    if(selected && p!=active) bind(p);
+    if(active!=p || ending) return;
+    if(finished) {
+        ending=true;
+        clock(false);
+        Notification::create("Practice finished - no save",NotificationIcon::Info)->show();
+        p->onQuit();
+        return;
+    }
+    if(!requestedNative) {
+        requestedNative=true;
+        if(!p->m_isPracticeMode) p->togglePracticeMode(true);
+        return;
+    }
+    clock(true);
+    protection-=dt;
+    timer+=dt;
+    if(checkpoints && p->m_isPracticeMode && !p->m_isPlatformer && timer>=4.f && !p->m_player1->m_isDead) {
+        timer=0;
+        p->queueCheckpoint();
+    }
+    auto hud=typeinfo_cast<CCLabelBMFont*>(p->getChildByID("mbmb709.demon-debt/status"));
+    if(!hud) {
+        hud=CCLabelBMFont::create("PRACTICE","bigFont.fnt");
+        hud->setID("mbmb709.demon-debt/status");
+        auto size=CCDirector::sharedDirector()->getWinSize();
+        hud->setPosition({size.width/2,size.height-32});
+        hud->setScale(.36f);
+        hud->setColor({255,204,102});
+        p->addChild(hud,10000);
+    }
+    auto status=fmt::format("PRACTICE  {:.2f}x",speeds[rate]);
+    if(showStats) status+=fmt::format("  Hits {}/{}",hits,limit);
+    if(layout) status+="  Layout";
+    if(checkpoints && !p->m_isPlatformer) status+="  Auto CP";
+    hud->setString(status.c_str());
 }
 class Tools : public geode::Popup {
     CCLabelBMFont *values[6]{};
@@ -79,6 +143,7 @@ class Tools : public geode::Popup {
             case 9: case 10: checkpoints=!checkpoints;break;
         }
         auto mod=Mod::get();
+        mod->setSavedValue("practice-selected",selected);
         mod->setSavedValue("hit-limit",limit);
         mod->setSavedValue("rate-index",rate);
         mod->setSavedValue("hide-decor",layout);
@@ -86,9 +151,13 @@ class Tools : public geode::Popup {
         mod->setSavedValue("auto-cp",checkpoints);
         refresh();
     }
+    void onClose(CCObject* s) override {
+        (void)Mod::get()->saveData();
+        Popup::onClose(s);
+    }
     bool build() {
         if(!Popup::init(342,268)) return false;
-        setTitle("Demon Debt 1.2.1");
+        setTitle("Demon Debt 1.2.2");
         auto text=[](CCNode* parent,const char* str,float x,float y,float scale) {
             auto label=CCLabelBMFont::create(str,"bigFont.fnt");
             label->setScale(scale); label->setPosition({x,y}); parent->addChild(label);
@@ -134,14 +203,18 @@ public:
         if(auto p=PlayLayer::get(); p && !p->m_isPaused && !p->m_hasCompletedLevel) return;
         Tools::open();
     }
-    void poll(float) {
+    void poll(float dt) {
         auto d=CCDirector::sharedDirector();
         auto scene=d->getRunningScene();
         if(!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;
         auto p=PlayLayer::get();
         bool round=p && !p->m_hasCompletedLevel;
+        if(round || active) {
+            if(auto menu=scene->getChildByID("mbmb709.demon-debt/tools")) menu->setVisible(!round);
+            step(p,dt);
+            if(round) return;
+        }
         auto menu=scene->getChildByID("mbmb709.demon-debt/tools");
-        if(round) { if(menu) menu->setVisible(false); return; }
         if(!menu) {
             auto m=CCMenu::create(); m->setPosition({0,0});
             m->setID("mbmb709.demon-debt/tools");
@@ -160,6 +233,7 @@ public:
         if(started) return;
         started=true;
         auto mod=Mod::get();
+        selected=mod->getSavedValue<bool>("practice-selected",false);
         limit=std::clamp(mod->getSavedValue<int>("hit-limit",3),0,10);
         rate=std::clamp(mod->getSavedValue<int>("rate-index",2),0,6);
         layout=mod->getSavedValue<bool>("hide-decor",false);
@@ -168,21 +242,6 @@ public:
         CCDirector::sharedDirector()->getScheduler()->scheduleSelector(schedule_selector(FloatButton::poll),instance,.08f,false);
     }
 };
-GJGameLevel* temporary(GJGameLevel* src) {
-    auto l=GJGameLevel::create();
-    l->copyLevelInfo(src);
-    l->m_levelString=src->m_levelString;
-    l->m_levelName=src->m_levelName;
-    l->m_levelID=src->m_levelID.value();
-    l->m_levelType=src->m_levelType;
-    l->m_levelLength=src->m_levelLength;
-    l->m_audioTrack=src->m_audioTrack;
-    l->m_songID=src->m_songID;
-    l->m_songIDs=src->m_songIDs; l->m_sfxIDs=src->m_sfxIDs;
-    l->m_levelVersion=src->m_levelVersion; l->m_gameVersion=src->m_gameVersion;
-    l->m_enablePlatformerSave=false;
-    return l;
-}
 }
 class $modify(DrillScores,GJGameLevel) {
     void savePercentage(int p,bool practice,int clicks,int attempts,bool valid) {
@@ -215,6 +274,7 @@ class $modify(DrillPause,PauseLayer) {
     void onNormalMode(CCObject* s) {
         if(drill::active) {
             drill::selected=false;
+            Mod::get()->setSavedValue("practice-selected",false);
             FLAlertLayer::create("Normal","Exit and enter the level again for a clean run.","OK")->show();
             return;
         }
@@ -575,121 +635,63 @@ class $modify(DebtPlay,PlayLayer) {
     struct Fields {
         int candidate=0;
         bool leaving=false;
-        bool practice=false;
-        Ref<GJGameLevel> session;
-        CCLabelBMFont* hud=nullptr;
+        bool allowed=false;
+        bool assisted=false;
     };
     bool init(GJGameLevel* l,bool skip) {
         bool eligible=debt::fresh(l);
-        bool practice=drill::selected && l && l->m_levelType!=GJLevelType::Editor && (!debt::locked() || eligible);
-        m_fields->practice=practice;
-        if(practice) {
-            l=drill::temporary(l);
-            m_fields->session=l;
-            drill::reset(); drill::scratch=l; drill::active=this;
+        if(!PlayLayer::init(l,skip)) return false;
+        m_fields->allowed=eligible;
+        if(eligible) m_fields->candidate=l->m_levelID.value();
+        if(drill::selected && l && l->m_levelType!=GJLevelType::Editor) {
+            m_fields->assisted=true;
+            drill::bind(this);
         }
-        if(!PlayLayer::init(l,skip)) { drill::clear(this); return false; }
-        if(practice) attachTrainer();
-        else if(eligible) m_fields->candidate=l->m_levelID.value();
         schedule(schedule_selector(DebtPlay::checkDebt),.25f);
         return true;
     }
-    void attachTrainer() {
-            if(m_fields->hud) return;
-            m_fields->practice=true;
-            m_fields->candidate=0;
-            drill::active=this;
-            drill::scratch=m_level;
-            drill::reset();
-            auto size=CCDirector::sharedDirector()->getWinSize();
-            auto label=CCLabelBMFont::create("PRACTICE","bigFont.fnt");
-            label->setScale(.36f); label->setColor({255,204,102});
-            label->setPosition({size.width/2, size.height-31});
-            addChild(label,1000); m_fields->hud=label;
-            schedule(schedule_selector(DebtPlay::practiceTick),.1f);
-    }
-    void applyRequested() {
-        if(drill::selected && !m_fields->practice && !m_hasCompletedLevel && m_level && m_level->m_levelType!=GJLevelType::Editor && (!debt::locked() || m_fields->candidate)) {
-            attachTrainer();
-            if(!m_isPracticeMode) PlayLayer::togglePracticeMode(true);
-        }
-    }
     void resume() {
-        applyRequested();
+        if(drill::selected && !m_hasCompletedLevel && m_level && m_level->m_levelType!=GJLevelType::Editor) {
+            m_fields->assisted=true;
+            drill::bind(this);
+        }
         PlayLayer::resume();
-        if(m_fields->practice) drill::clock(true);
     }
     void pauseGame(bool blur) {
-        if(m_fields->practice) drill::clock(false);
+        if(drill::active==this) drill::clock(false);
         PlayLayer::pauseGame(blur);
     }
     void onQuit() {
-        if(m_fields->practice) drill::clock(false);
+        if(drill::active==this) {
+            drill::ending=true;
+            drill::clock(false);
+        }
         PlayLayer::onQuit();
     }
-    void updateVisibility(float dt) {
-        PlayLayer::updateVisibility(dt);
-        if(drill::active!=this || !drill::layout) return;
-        int n=std::min<int>(m_activeObjectsCount,m_activeObjects.size());
-        for(int i=0;i<n;++i) {
-            auto o=m_activeObjects[i];
-            if(drill::deco(o) && o->isVisible()) o->setVisible(false);
-        }
-    }
-    void practiceTick(float dt) {
-        if(drill::active!=this || m_isPaused || m_fields->leaving) return;
-        if(!m_player1 || !m_uiLayer) return;
-        if(!m_isPracticeMode) PlayLayer::togglePracticeMode(true);
-        drill::clock(true);
-        drill::protection-=dt;
-        drill::timer+=dt;
-        if(drill::finished) {
-            m_fields->leaving=true;
-            Notification::create("Practice finished - no save",NotificationIcon::Info)->show();
-            onQuit();
-            return;
-        }
-        if(drill::checkpoints && !m_isPlatformer && drill::timer>=4.f && m_player1 && !m_player1->m_isDead) {
-            drill::timer=0;
-            markCheckpoint();
-        }
-        auto t=fmt::format("PRACTICE  {:.2f}x",drill::speeds[drill::rate]);
-        if(drill::showStats) t+=fmt::format("   Hits {}/{}",drill::hits,drill::limit);
-        if(drill::layout) t+="   Layout";
-        if(drill::checkpoints && !m_isPlatformer) t+="   Auto CP";
-        m_fields->hud->setString(t.c_str());
-    }
     void togglePracticeMode(bool enable) {
-        if(m_fields->practice && !enable) return;
-        if(enable && !m_fields->practice && m_level && m_level->m_levelType!=GJLevelType::Editor && (!debt::locked() || m_fields->candidate)) {
-            drill::selected=true;
-            attachTrainer();
+        if(!enable && drill::active==this && !drill::ending) return;
+        if(enable && drill::selected && m_level && m_level->m_levelType!=GJLevelType::Editor) {
+            m_fields->assisted=true;
+            drill::bind(this);
+            drill::requestedNative=true;
         }
         PlayLayer::togglePracticeMode(enable);
     }
     void resetLevel() {
-        if(m_fields->practice) {
-            drill::reset();
-        }
+        if(drill::active==this && !drill::ending && !drill::finished) drill::reset();
         PlayLayer::resetLevel();
     }
     void destroyPlayer(PlayerObject* p,GameObject* hazard) {
-        if(drill::active==this && (!hazard || hazard!=m_anticheatSpike) && drill::limit>0 && p && !p->m_isDead) {
-            if(drill::protection>0) return;
-            if(drill::hits<drill::limit) {
-                ++drill::hits;
-                drill::protection=.35f;
-                return;
-            }
-        }
+        if(drill::active==this && !drill::ending && (!hazard || hazard!=m_anticheatSpike)
+           && p && !p->m_isDead && drill::absorb()) return;
         PlayLayer::destroyPlayer(p,hazard);
     }
     void playEndAnimationToPos(CCPoint pos) {
-        if(m_fields->practice) { drill::finished=true;return; }
+        if(drill::active==this || m_fields->assisted) { drill::finished=true;return; }
         PlayLayer::playEndAnimationToPos(pos);
     }
     void playPlatformerEndAnimationToPos(CCPoint pos,bool instant) {
-        if(m_fields->practice) { drill::finished=true;return; }
+        if(drill::active==this || m_fields->assisted) { drill::finished=true;return; }
         PlayLayer::playPlatformerEndAnimationToPos(pos,instant);
     }
     void onExit() {
@@ -698,14 +700,14 @@ class $modify(DebtPlay,PlayLayer) {
         drill::clear(this);
     }
     void checkDebt(float) {
-        if(!m_isPaused && !m_fields->leaving && m_player1 && m_uiLayer) applyRequested();
-        if(!m_fields->leaving && !m_fields->candidate && !m_hasCompletedLevel && debt::locked() && (!m_fields->practice || !debt::fresh(m_level))) {
+        if(drill::active==this) m_fields->assisted=true;
+        if(!m_fields->leaving && !m_fields->allowed && !m_hasCompletedLevel && debt::locked()) {
             m_fields->leaving=true;
             onQuit();
         }
     }
     void levelComplete() {
-        if(m_fields->practice) { drill::finished=true;return; }
+        if(drill::active==this || m_fields->assisted) { drill::finished=true;return; }
         int id=m_fields->candidate;
         bool valid=id && !m_isPracticeMode && !m_isTestMode && debt::demon(m_level)
             && id==m_level->m_levelID.value() && !Mod::get()->hasSavedValue(debt::key(id));

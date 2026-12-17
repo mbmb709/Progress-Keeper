@@ -30,6 +30,64 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test practice lifecycle with mock game objects
+        if: matrix.config.name == 'Android64'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          code=open("main.cpp").read().split("namespace drill {",1)[1].split("class Tools :",1)[0]
+          code=code.split("bool deco(")[0]+"void reset()"+code.split("void reset()",1)[1]
+          code=code.split("    auto hud=")[0]+"}"
+          open("/tmp/test.cpp","w").write("""
+          #include <cassert>
+          enum class GJLevelType { Editor, Saved };
+          struct GJGameLevel { GJLevelType m_levelType=GJLevelType::Saved; };
+          struct Player { bool m_isDead=false; };
+          struct PlayLayer {
+            GJGameLevel* m_level; Player* m_player1;
+            bool m_hasCompletedLevel=false, m_isPaused=false, m_uiLayer=true, m_isPlatformer=false, m_isPracticeMode=false;
+            int starts=0, cps=0, exits=0;
+            bool isRunning(){return true;}
+            void togglePracticeMode(bool x){++starts;m_isPracticeMode=x;}
+            void queueCheckpoint(){++cps;}
+            void onQuit(){++exits;}
+          };
+          enum class NotificationIcon { Info };
+          struct Notification { static Notification* create(const char*,NotificationIcon){static Notification n;return &n;} void show(){} };
+          struct CCDirector {
+            float scale=1;
+            static CCDirector* sharedDirector(){static CCDirector d;return &d;}
+            CCDirector* getScheduler(){return this;}
+            float getTimeScale(){return scale;}
+            void setTimeScale(float v){scale=v;}
+          };
+          """+code+"""
+          int main(){
+            GJGameLevel level; Player player;
+            auto d=CCDirector::sharedDirector();
+            selected=true; rate=1; checkpoints=true;
+            for(int run=0;run<100;++run){
+              PlayLayer game{&level,nullptr};
+              step(&game,.1f); assert(!active);
+              game.m_player1=&player;
+              for(int i=0;i<55;++i) step(&game,.1f);
+              assert(game.starts==1 && game.cps==1 && d->scale==.5f);
+              limit=10;
+              for(int i=0;i<10;++i){assert(absorb());step(&game,.4f);}
+              assert(!absorb());
+              game.m_isPaused=true;step(&game,.1f);assert(d->scale==1);
+              game.m_isPaused=false;step(&game,.1f);assert(d->scale==.5f);
+              finished=true;step(&game,.1f);step(&game,.1f);assert(game.exits==1);
+              clear(&game);assert(!active && !scratch && hits==0 && d->scale==1);
+            }
+            selected=false;PlayLayer normal{&level,&player};step(&normal,.1f);assert(!active && normal.starts==0);
+          }
+          """)
+          PY
+          g++ -std=c++23 /tmp/test.cpp -o /tmp/practice-test
+          /tmp/practice-test
+          echo "100 practice sessions and normal return passed"
+
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
         with:
