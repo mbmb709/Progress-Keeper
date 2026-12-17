@@ -20,25 +20,40 @@ using namespace geode::prelude;
 #include <Geode/modify/PauseLayer.hpp>
 namespace drill {
 bool selected=false, layout=false, showStats=true, checkpoints=false;
-int limit=0, rate=3;
+int limit=3, rate=2;
 constexpr float speeds[]={.25f,.5f,.75f,1.f,1.25f,1.5f,2.f};
 PlayLayer* active=nullptr;
 GJGameLevel* scratch=nullptr;
 int hits=0;
 float protection=0, timer=0;
 bool finished=false;
+float originalScale=1.f;
+bool scaled=false;
+void clock(bool enabled) {
+    auto scheduler=CCDirector::sharedDirector()->getScheduler();
+    if(enabled) {
+        if(!scaled) originalScale=scheduler->getTimeScale();
+        scheduler->setTimeScale(originalScale*speeds[rate]);
+        scaled=true;
+    } else if(scaled) {
+        scheduler->setTimeScale(originalScale);
+        scaled=false;
+    }
+}
+bool deco(GameObject* o) {
+    return o && !o->m_isTrigger && (o->m_objectType==GameObjectType::Decoration || o->m_isDecoration || o->m_isDecoration2);
+}
 void reset() { hits=0; protection=timer=0; finished=false; }
 void clear(PlayLayer* layer) {
-    if(layer==active) { active=nullptr; scratch=nullptr; reset(); }
+    if(layer==active) { clock(false); active=nullptr; scratch=nullptr; reset(); }
 }
 class Tools : public geode::Popup {
     CCLabelBMFont *values[6]{};
     CCLabelBMFont *captions[5]{};
-    CCMenu* controls=nullptr;
+    std::vector<CCMenuItemSpriteExtra*> controls;
     CCLabelBMFont* footer=nullptr;
     void refresh() {
-        controls->setVisible(selected);
-        controls->setEnabled(selected);
+        for(auto item:controls) { item->setVisible(selected); item->setEnabled(selected); }
         values[0]->setString(limit ? fmt::format("{}",limit).c_str() : "OFF");
         values[1]->setString(fmt::format("{:.2f}x",speeds[rate]).c_str());
         values[2]->setString(layout?"ON":"OFF");
@@ -46,7 +61,7 @@ class Tools : public geode::Popup {
         values[4]->setString(checkpoints?"ON":"OFF");
         for(int i=0;i<5;++i) { values[i]->setVisible(selected); captions[i]->setVisible(selected); }
         bool later=PlayLayer::get() && (selected!=(active!=nullptr));
-        footer->setString(later?"Mode changes on next level entry":selected?"Practice - No progress or credit":"Normal - Training tools off");
+        footer->setString(later?(selected?"Practice starts on Resume":"Re-enter for a clean Normal run"):selected?"Practice - No progress or credit":"Normal - Training tools off");
         footer->limitLabelWidth(310,.46f,.2f);
         footer->setColor(selected?ccColor3B{255,201,80}:ccColor3B{124,255,158});
     }
@@ -63,11 +78,17 @@ class Tools : public geode::Popup {
             case 7: case 8: showStats=!showStats;break;
             case 9: case 10: checkpoints=!checkpoints;break;
         }
+        auto mod=Mod::get();
+        mod->setSavedValue("hit-limit",limit);
+        mod->setSavedValue("rate-index",rate);
+        mod->setSavedValue("hide-decor",layout);
+        mod->setSavedValue("hit-counter",showStats);
+        mod->setSavedValue("auto-cp",checkpoints);
         refresh();
     }
     bool build() {
         if(!Popup::init(342,268)) return false;
-        setTitle("Demon Debt");
+        setTitle("Demon Debt 1.2.1");
         auto text=[](CCNode* parent,const char* str,float x,float y,float scale) {
             auto label=CCLabelBMFont::create(str,"bigFont.fnt");
             label->setScale(scale); label->setPosition({x,y}); parent->addChild(label);
@@ -76,13 +97,14 @@ class Tools : public geode::Popup {
         auto add=[&](CCMenu* menu,CCNode* sprite,int tag,float x,float y) {
             auto item=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(Tools::action));
             item->setTag(tag); item->setPosition({x,y}); menu->addChild(item);
+            if(tag<20) controls.push_back(item);
         };
         for(int i=0;i<2;++i) {
             auto b=ButtonSprite::create(i?"Normal":"Practice");
             b->setScale(.73f);
             add(m_buttonMenu,b,20+i,105.f+132*i,209);
         }
-        controls=CCMenu::create(); controls->setPosition({0,0}); m_mainLayer->addChild(controls,5);
+
         const char* labels[]={"Noclip hits","Speed","Layout","Hit counter","Checkpoints"};
         for(int i=0;i<5;++i) {
             float y=171-29*i;
@@ -93,8 +115,8 @@ class Tools : public geode::Popup {
             values[i]->setColor({119,228,255});
             for(int j=0;j<2;++j) {
                 auto a=CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-                a->setFlipX(j==1); a->setScale(.52f);
-                add(controls,a,1+i*2+j,181.f+122*j,y);
+                a->setFlipX(j==1); a->setScale(.62f);
+                add(m_buttonMenu,a,1+i*2+j,181.f+122*j,y);
             }
         }
         footer=text(m_mainLayer,"",171,22,.45f);
@@ -137,6 +159,12 @@ public:
         static bool started=false;
         if(started) return;
         started=true;
+        auto mod=Mod::get();
+        limit=std::clamp(mod->getSavedValue<int>("hit-limit",3),0,10);
+        rate=std::clamp(mod->getSavedValue<int>("rate-index",2),0,6);
+        layout=mod->getSavedValue<bool>("hide-decor",false);
+        showStats=mod->getSavedValue<bool>("hit-counter",true);
+        checkpoints=mod->getSavedValue<bool>("auto-cp",false);
         CCDirector::sharedDirector()->getScheduler()->scheduleSelector(schedule_selector(FloatButton::poll),instance,.08f,false);
     }
 };
@@ -164,19 +192,9 @@ class $modify(DrillScores,GJGameLevel) {
         if(this!=drill::scratch) GJGameLevel::saveNewScore(value,type,ticks,clicks,coins,inputs,save);
     }
 };
-class $modify(DrillClock,GJBaseGameLayer) {
-    void update(float dt) {
-        if(drill::active && static_cast<GJBaseGameLayer*>(drill::active)==static_cast<GJBaseGameLayer*>(this) && !drill::active->m_isPaused) {
-            dt*=drill::speeds[drill::rate];
-            drill::protection-=dt;
-            drill::timer+=dt;
-        }
-        GJBaseGameLayer::update(dt);
-    }
-};
 class $modify(DrillLayout,GameObject) {
     void setVisible(bool visible) {
-        if(visible && drill::active && drill::layout && m_isDecoration && !m_isTrigger) visible=false;
+        if(visible && drill::active && drill::layout && drill::deco(this)) visible=false;
         GameObject::setVisible(visible);
     }
 };
@@ -563,7 +581,7 @@ class $modify(DebtPlay,PlayLayer) {
     };
     bool init(GJGameLevel* l,bool skip) {
         bool eligible=debt::fresh(l);
-        bool practice=drill::selected && !skip && l && l->m_levelType!=GJLevelType::Editor && (!debt::locked() || eligible);
+        bool practice=drill::selected && l && l->m_levelType!=GJLevelType::Editor && (!debt::locked() || eligible);
         m_fields->practice=practice;
         if(practice) {
             l=drill::temporary(l);
@@ -571,20 +589,60 @@ class $modify(DebtPlay,PlayLayer) {
             drill::reset(); drill::scratch=l; drill::active=this;
         }
         if(!PlayLayer::init(l,skip)) { drill::clear(this); return false; }
-        if(practice) {
-            m_isPracticeMode=true;
+        if(practice) attachTrainer();
+        else if(eligible) m_fields->candidate=l->m_levelID.value();
+        schedule(schedule_selector(DebtPlay::checkDebt),.25f);
+        return true;
+    }
+    void attachTrainer() {
+            if(m_fields->hud) return;
+            m_fields->practice=true;
+            m_fields->candidate=0;
+            drill::active=this;
+            drill::scratch=m_level;
+            drill::reset();
             auto size=CCDirector::sharedDirector()->getWinSize();
             auto label=CCLabelBMFont::create("PRACTICE","bigFont.fnt");
             label->setScale(.36f); label->setColor({255,204,102});
             label->setPosition({size.width/2, size.height-31});
             addChild(label,1000); m_fields->hud=label;
             schedule(schedule_selector(DebtPlay::practiceTick),.1f);
-        } else if(eligible) m_fields->candidate=l->m_levelID.value();
-        schedule(schedule_selector(DebtPlay::checkDebt),.25f);
-        return true;
     }
-    void practiceTick(float) {
+    void applyRequested() {
+        if(drill::selected && !m_fields->practice && !m_hasCompletedLevel && m_level && m_level->m_levelType!=GJLevelType::Editor && (!debt::locked() || m_fields->candidate)) {
+            attachTrainer();
+            if(!m_isPracticeMode) PlayLayer::togglePracticeMode(true);
+        }
+    }
+    void resume() {
+        applyRequested();
+        PlayLayer::resume();
+        if(m_fields->practice) drill::clock(true);
+    }
+    void pauseGame(bool blur) {
+        if(m_fields->practice) drill::clock(false);
+        PlayLayer::pauseGame(blur);
+    }
+    void onQuit() {
+        if(m_fields->practice) drill::clock(false);
+        PlayLayer::onQuit();
+    }
+    void updateVisibility(float dt) {
+        PlayLayer::updateVisibility(dt);
+        if(drill::active!=this || !drill::layout) return;
+        int n=std::min<int>(m_activeObjectsCount,m_activeObjects.size());
+        for(int i=0;i<n;++i) {
+            auto o=m_activeObjects[i];
+            if(drill::deco(o) && o->isVisible()) o->setVisible(false);
+        }
+    }
+    void practiceTick(float dt) {
         if(drill::active!=this || m_isPaused || m_fields->leaving) return;
+        if(!m_player1 || !m_uiLayer) return;
+        if(!m_isPracticeMode) PlayLayer::togglePracticeMode(true);
+        drill::clock(true);
+        drill::protection-=dt;
+        drill::timer+=dt;
         if(drill::finished) {
             m_fields->leaving=true;
             Notification::create("Practice finished - no save",NotificationIcon::Info)->show();
@@ -593,24 +651,30 @@ class $modify(DebtPlay,PlayLayer) {
         }
         if(drill::checkpoints && !m_isPlatformer && drill::timer>=4.f && m_player1 && !m_player1->m_isDead) {
             drill::timer=0;
-            queueCheckpoint();
+            markCheckpoint();
         }
-        auto t=drill::showStats ? fmt::format("PRACTICE   {:.2f}x   Hits {}/{}",drill::speeds[drill::rate],drill::hits,drill::limit) : std::string("PRACTICE");
+        auto t=fmt::format("PRACTICE  {:.2f}x",drill::speeds[drill::rate]);
+        if(drill::showStats) t+=fmt::format("   Hits {}/{}",drill::hits,drill::limit);
+        if(drill::layout) t+="   Layout";
+        if(drill::checkpoints && !m_isPlatformer) t+="   Auto CP";
         m_fields->hud->setString(t.c_str());
     }
     void togglePracticeMode(bool enable) {
         if(m_fields->practice && !enable) return;
+        if(enable && !m_fields->practice && m_level && m_level->m_levelType!=GJLevelType::Editor && (!debt::locked() || m_fields->candidate)) {
+            drill::selected=true;
+            attachTrainer();
+        }
         PlayLayer::togglePracticeMode(enable);
     }
     void resetLevel() {
         if(m_fields->practice) {
             drill::reset();
-            m_isPracticeMode=true;
         }
         PlayLayer::resetLevel();
     }
     void destroyPlayer(PlayerObject* p,GameObject* hazard) {
-        if(drill::active==this && hazard && hazard!=m_anticheatSpike && drill::limit>0 && p && !p->m_isDead) {
+        if(drill::active==this && (!hazard || hazard!=m_anticheatSpike) && drill::limit>0 && p && !p->m_isDead) {
             if(drill::protection>0) return;
             if(drill::hits<drill::limit) {
                 ++drill::hits;
@@ -629,10 +693,12 @@ class $modify(DebtPlay,PlayLayer) {
         PlayLayer::playPlatformerEndAnimationToPos(pos,instant);
     }
     void onExit() {
+        if(drill::active==this) drill::clock(false);
         PlayLayer::onExit();
         drill::clear(this);
     }
     void checkDebt(float) {
+        if(!m_isPaused && !m_fields->leaving && m_player1 && m_uiLayer) applyRequested();
         if(!m_fields->leaving && !m_fields->candidate && !m_hasCompletedLevel && debt::locked() && (!m_fields->practice || !debt::fresh(m_level))) {
             m_fields->leaving=true;
             onQuit();
