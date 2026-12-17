@@ -1,10 +1,10 @@
-name: Build Geode Mod
+name: Build Demon Debt
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - "**"
+      - "demon-debt-calendar"
 
 jobs:
   build:
@@ -15,14 +15,6 @@ jobs:
           - name: Windows
             os: windows-latest
             target: Win64
-
-          - name: macOS
-            os: macos-latest
-            target: MacOS
-
-          - name: iOS
-            os: macos-latest
-            target: iOS
 
           - name: Android32
             os: ubuntu-latest
@@ -57,5 +49,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Progress-Keeper-All-Platforms
+          name: Demon-Debt-All-Platforms
           path: ${{ steps.combine.outputs.build-output }}
