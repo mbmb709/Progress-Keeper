@@ -54,16 +54,8 @@ jobs:
           set -e
           pkg="${{ steps.combine.outputs.build-output }}/mbmb709.demon-debt.geode"
           unzip -t "$pkg"
-          unzip -Z1 "$pkg" | grep -E '\.dll
-        with:
-          name: Demon-Debt-All-Platforms
-          path: ${{ steps.combine.outputs.build-output }}
-
-          test "$(unzip -Z1 "$pkg" | grep -c '\.so
-        with:
-          name: Demon-Debt-All-Platforms
-          path: ${{ steps.combine.outputs.build-output }}
-)" -eq 2
+          unzip -Z1 "$pkg" | grep -E '\.dll$'
+          test "$(unzip -Z1 "$pkg" | grep -c '\.so$')" -eq 2
       - uses: actions/upload-artifact@v4
         with:
           name: Demon-Debt-All-Platforms
