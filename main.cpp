@@ -43,9 +43,54 @@ void clock(bool enabled) {
 bool deco(GameObject* o) {
     return o && !o->m_isTrigger && (o->m_objectType==GameObjectType::Decoration || o->m_isDecoration || o->m_isDecoration2);
 }
+enum class StartAction { None, Set, Go, Clear };
+struct StartPoint {
+    Ref<CheckpointObject> pin;
+    StartAction action=StartAction::None;
+    int percent=0;
+    void drop() { pin=nullptr; action=StartAction::None; percent=0; }
+    bool valid(PlayLayer* p) {
+        if(!pin) return false;
+        if(!p || !p->m_checkpointArray || !p->m_checkpointArray->containsObject(pin)) {
+            drop(); return false;
+        }
+        return true;
+    }
+    void beforeReset(PlayLayer* p) {
+        if(!valid(p) || !p->m_isPracticeMode || p->m_isPlatformer) return;
+        auto list=p->m_checkpointArray;
+        while(list->count() && list->lastObject()!=static_cast<CheckpointObject*>(pin)) {
+            auto n=list->count();
+            p->removeCheckpoint(false);
+            if(list->count()>=n || !valid(p)) break;
+        }
+    }
+    bool process(PlayLayer* p) {
+        if(action==StartAction::None) return false;
+        auto request=action;
+        action=StartAction::None;
+        if(!p->m_isPracticeMode || p->m_isPlatformer || p->m_player1->m_isDead) return false;
+        if(request==StartAction::Set) {
+            auto cp=p->markCheckpoint();
+            if(cp && p->m_checkpointArray && p->m_checkpointArray->containsObject(cp)) {
+                pin=cp;
+                percent=p->getCurrentPercentInt();
+            } else {
+                Notification::create("Cannot set here - try on solid ground",NotificationIcon::Info)->show();
+            }
+        } else if(request==StartAction::Go) {
+            if(valid(p)) { beforeReset(p); p->resetLevel(); }
+        } else if(request==StartAction::Clear) {
+            drop();
+            p->resetLevelFromStart();
+        }
+        return true;
+    }
+};
+StartPoint startPos;
 void reset() { hits=0; protection=timer=0; finished=false; }
 void clear(PlayLayer* layer) {
-    if(layer==active) { clock(false); active=nullptr; scratch=nullptr; reset(); }
+    if(layer==active) { clock(false); startPos.drop(); active=nullptr; scratch=nullptr; reset(); }
 }
 bool requestedNative=false;
 bool ending=false;
@@ -91,7 +136,8 @@ void step(PlayLayer* p,float dt) {
     clock(true);
     protection-=dt;
     timer+=dt;
-    if(checkpoints && p->m_isPracticeMode && !p->m_isPlatformer && timer>=4.f && !p->m_player1->m_isDead) {
+    if(startPos.process(p)) { timer=0; return; }
+    if(!startPos.valid(p) && checkpoints && p->m_isPracticeMode && !p->m_isPlatformer && timer>=4.f && !p->m_player1->m_isDead) {
         timer=0;
         p->queueCheckpoint();
     }
@@ -108,12 +154,13 @@ void step(PlayLayer* p,float dt) {
     auto status=fmt::format("PRACTICE  {:.2f}x",speeds[rate]);
     if(showStats) status+=fmt::format("  Hits {}/{}",hits,limit);
     if(layout) status+="  Layout";
-    if(checkpoints && !p->m_isPlatformer) status+="  Auto CP";
+    if(startPos.valid(p)) status+=fmt::format("  SP {}%",startPos.percent);
+    else if(checkpoints && !p->m_isPlatformer) status+="  Auto CP";
     hud->setString(status.c_str());
 }
 class Tools : public geode::Popup {
     CCLabelBMFont *values[6]{};
-    CCLabelBMFont *captions[5]{};
+    CCLabelBMFont *captions[6]{};
     std::vector<CCMenuItemSpriteExtra*> controls;
     CCLabelBMFont* footer=nullptr;
     void refresh() {
@@ -124,16 +171,35 @@ class Tools : public geode::Popup {
         values[3]->setString(showStats?"ON":"OFF");
         values[4]->setString(checkpoints?"ON":"OFF");
         for(int i=0;i<5;++i) { values[i]->setVisible(selected); captions[i]->setVisible(selected); }
+        captions[5]->setVisible(selected);
         bool later=PlayLayer::get() && (selected!=(active!=nullptr));
         footer->setString(later?(selected?"Practice starts on Resume":"Re-enter for a clean Normal run"):selected?"Practice - No progress or credit":"Normal - Training tools off");
+        if(selected && active && active==PlayLayer::get()) {
+            if(startPos.action!=StartAction::None) footer->setString("Resume to apply StartPos");
+            else if(startPos.valid(active)) footer->setString(fmt::format("StartPos {}% - Clear restarts at 0%",startPos.percent).c_str());
+        }
         footer->limitLabelWidth(310,.46f,.2f);
         footer->setColor(selected?ccColor3B{255,201,80}:ccColor3B{124,255,158});
     }
     void action(CCObject* s) {
         int tag=static_cast<CCNode*>(s)->getTag();
+        if(tag>=11 && tag<=13) {
+            auto p=PlayLayer::get();
+            if(!selected || !p || p!=active || !p->m_isPracticeMode || p->m_isPlatformer || !p->m_isPaused) {
+                FLAlertLayer::create("StartPos","Enter a classic level in Practice, then pause where you want to start.","OK")->show();
+                return;
+            }
+            if(tag==12 && !startPos.valid(p)) {
+                FLAlertLayer::create("StartPos","Use Set Here, then resume to pin your position first.","OK")->show();
+                return;
+            }
+            if(tag==13 && !startPos.valid(p)) { startPos.drop(); refresh(); return; }
+            startPos.action=tag==11?StartAction::Set:tag==12?StartAction::Go:StartAction::Clear;
+            refresh(); return;
+        }
         switch(tag) {
             case 20: selected=true;break;
-            case 21: selected=false;break;
+            case 21: selected=false; startPos.action=StartAction::None;break;
             case 1: limit=std::max(0,limit-1);break;
             case 2: limit=std::min(10,limit+1);break;
             case 3: rate=std::max(0,rate-1);break;
@@ -156,8 +222,8 @@ class Tools : public geode::Popup {
         Popup::onClose(s);
     }
     bool build() {
-        if(!Popup::init(342,268)) return false;
-        setTitle("Demon Debt 1.2.2");
+        if(!Popup::init(358,294)) return false;
+        setTitle("Demon Debt 1.3.0");
         auto text=[](CCNode* parent,const char* str,float x,float y,float scale) {
             auto label=CCLabelBMFont::create(str,"bigFont.fnt");
             label->setScale(scale); label->setPosition({x,y}); parent->addChild(label);
@@ -171,12 +237,12 @@ class Tools : public geode::Popup {
         for(int i=0;i<2;++i) {
             auto b=ButtonSprite::create(i?"Normal":"Practice");
             b->setScale(.73f);
-            add(m_buttonMenu,b,20+i,105.f+132*i,209);
+            add(m_buttonMenu,b,20+i,113.f+132*i,236);
         }
 
         const char* labels[]={"Noclip hits","Speed","Layout","Hit counter","Checkpoints"};
         for(int i=0;i<5;++i) {
-            float y=171-29*i;
+            float y=198-29*i;
             auto label=text(m_mainLayer,labels[i],26,y,.45f);
             captions[i]=label;
             label->setAnchorPoint({0,.5f});
@@ -188,7 +254,16 @@ class Tools : public geode::Popup {
                 add(m_buttonMenu,a,1+i*2+j,181.f+122*j,y);
             }
         }
-        footer=text(m_mainLayer,"",171,22,.45f);
+        captions[5]=text(m_mainLayer,"StartPos",26,51,.43f);
+        captions[5]->setAnchorPoint({0,.5f});
+        const char* actions[]={"Set Here","Go","Clear"};
+        float xs[]={158,232,299};
+        for(int i=0;i<3;++i) {
+            auto b=ButtonSprite::create(actions[i]);
+            b->setScale(.52f);
+            add(m_buttonMenu,b,11+i,xs[i],51);
+        }
+        footer=text(m_mainLayer,"",179,20,.43f);
         refresh(); return true;
     }
 public:
@@ -678,7 +753,10 @@ class $modify(DebtPlay,PlayLayer) {
         PlayLayer::togglePracticeMode(enable);
     }
     void resetLevel() {
-        if(drill::active==this && !drill::ending && !drill::finished) drill::reset();
+        if(drill::active==this && !drill::ending && !drill::finished) {
+            drill::startPos.beforeReset(this);
+            drill::reset();
+        }
         PlayLayer::resetLevel();
     }
     void destroyPlayer(PlayerObject* p,GameObject* hazard) {

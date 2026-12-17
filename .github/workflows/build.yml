@@ -36,16 +36,34 @@ jobs:
         run: |
           python3 - <<'PY'
           code=open("main.cpp").read().split("namespace drill {",1)[1].split("class Tools :",1)[0]
-          code=code.split("bool deco(")[0]+"void reset()"+code.split("void reset()",1)[1]
+          code=code.split("bool deco(")[0]+"enum class StartAction"+code.split("enum class StartAction",1)[1]
           code=code.split("    auto hud=")[0]+"}"
           open("/tmp/test.cpp","w").write("""
           #include <cassert>
+          #include <vector>
+          #include <algorithm>
+          template<class T> using Ref=T*;
+          struct CheckpointObject {};
+          struct List {
+            std::vector<CheckpointObject*> data;
+            int count(){return data.size();}
+            bool containsObject(CheckpointObject* p){return std::find(data.begin(),data.end(),p)!=data.end();}
+            CheckpointObject* lastObject(){return data.back();}
+          };
           enum class GJLevelType { Editor, Saved };
           struct GJGameLevel { GJLevelType m_levelType=GJLevelType::Saved; };
           struct Player { bool m_isDead=false; };
           struct PlayLayer {
             GJGameLevel* m_level; Player* m_player1;
             bool m_hasCompletedLevel=false, m_isPaused=false, m_uiLayer=true, m_isPlatformer=false, m_isPracticeMode=false;
+            List list; List* m_checkpointArray=&list;
+            CheckpointObject first,other;
+            int resets=0;
+            void removeCheckpoint(bool front){assert(!front);list.data.pop_back();}
+            CheckpointObject* markCheckpoint(){list.data.push_back(&first);return &first;}
+            int getCurrentPercentInt(){return 42;}
+            void resetLevel(){++resets;}
+            void resetLevelFromStart(){list.data.clear();++resets;}
             int starts=0, cps=0, exits=0;
             bool isRunning(){return true;}
             void togglePracticeMode(bool x){++starts;m_isPracticeMode=x;}
@@ -72,13 +90,24 @@ jobs:
               game.m_player1=&player;
               for(int i=0;i<55;++i) step(&game,.1f);
               assert(game.starts==1 && game.cps==1 && d->scale==.5f);
+              startPos.action=StartAction::Set;
+              step(&game,.1f);assert(startPos.valid(&game) && startPos.percent==42);
+              for(int i=0;i<55;++i) step(&game,.1f);
+              assert(game.cps==1);
+              game.list.data.push_back(&game.other);
+              startPos.beforeReset(&game);assert(game.list.lastObject()==&game.first);
+              startPos.action=StartAction::Go;step(&game,.1f);assert(game.resets==1);
+              startPos.action=StartAction::Clear;step(&game,.1f);assert(!startPos.pin && game.resets==2);
+              startPos.action=StartAction::Set;step(&game,.1f);
+              game.list.data.clear();assert(!startPos.valid(&game));
+              startPos.action=StartAction::Set;step(&game,.1f);
               limit=10;
               for(int i=0;i<10;++i){assert(absorb());step(&game,.4f);}
               assert(!absorb());
               game.m_isPaused=true;step(&game,.1f);assert(d->scale==1);
               game.m_isPaused=false;step(&game,.1f);assert(d->scale==.5f);
               finished=true;step(&game,.1f);step(&game,.1f);assert(game.exits==1);
-              clear(&game);assert(!active && !scratch && hits==0 && d->scale==1);
+              clear(&game);assert(!startPos.pin && !active && !scratch && hits==0 && d->scale==1);
             }
             selected=false;PlayLayer normal{&level,&player};step(&normal,.1f);assert(!active && normal.starts==0);
           }
@@ -86,7 +115,7 @@ jobs:
           PY
           g++ -std=c++23 /tmp/test.cpp -o /tmp/practice-test
           /tmp/practice-test
-          echo "100 practice sessions and normal return passed"
+          echo "100 StartPos and practice sessions passed"
 
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
