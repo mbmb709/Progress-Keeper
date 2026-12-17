@@ -40,6 +40,7 @@ bool sync() {
         if (last == today) save();
     }
     if (today<=last) return false;
+    shown=false;
     balance -= today-last;
     last = today;
     save();
@@ -54,7 +55,8 @@ void popup() {
         fmt::format("<cg>{}</c> midnight{} covered.",balance,balance==1?"":"s");
     auto alert = FLAlertLayer::create(nullptr, "Demon Debt",
         "\n\n\n"+msg+"\n<cy>-1</c> at local midnight. <cg>+1</c> per first clear.", "OK", nullptr, 340.f);
-    auto center = CCDirector::sharedDirector()->getWinSize()/2;
+    auto size = CCDirector::sharedDirector()->getWinSize();
+    CCPoint center{size.width*.5f,size.height*.5f};
     auto icon = GJDifficultySprite::create(6,GJDifficultyName::Short);
     icon->setPosition(center + CCPoint{-34,22});
     alert->m_mainLayer->addChild(icon,10);
@@ -128,7 +130,6 @@ class $modify(DebtMenu, MenuLayer) {
     void onStats(CCObject* s) { if(!debt::block()) MenuLayer::onStats(s); }
     void onAchievements(CCObject* s) { if(!debt::block()) MenuLayer::onAchievements(s); }
     void onOptions(CCObject* s) { if(!debt::block()) MenuLayer::onOptions(s); }
-    void onMoreGames(CCObject* s) { if(!debt::block()) MenuLayer::onMoreGames(s); }
     void onNews(CCObject* s) { if(!debt::block()) MenuLayer::onNews(s); }
 };
 class $modify(DebtOptions,OptionsLayer) {
@@ -143,7 +144,6 @@ class $modify(DebtCreator,CreatorLayer) {
     void onChallenge(CCObject* s) { if(!debt::block()) CreatorLayer::onChallenge(s); }
     void onDailyLevel(CCObject* s) { if(!debt::block()) CreatorLayer::onDailyLevel(s); }
     void onEventLevel(CCObject* s) { if(!debt::block()) CreatorLayer::onEventLevel(s); }
-    void onFameLevels(CCObject* s) { if(!debt::block()) CreatorLayer::onFameLevels(s); }
     void onFeaturedLevels(CCObject* s) { if(!debt::block()) CreatorLayer::onFeaturedLevels(s); }
     void onGauntlets(CCObject* s) { if(!debt::block()) CreatorLayer::onGauntlets(s); }
     void onLeaderboards(CCObject* s) { if(!debt::block()) CreatorLayer::onLeaderboards(s); }
@@ -215,6 +215,7 @@ class $modify(DebtPlay,PlayLayer) {
             Mod::get()->setSavedValue(debt::key(id),true);
             ++debt::balance;
             debt::save();
+            m_fields->candidate=0;
             Notification::create("Demon +1   |   "+debt::value(),NotificationIcon::Success)->show();
         }
     }
