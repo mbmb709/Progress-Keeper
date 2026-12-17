@@ -46,7 +46,24 @@ jobs:
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
         id: combine
+        with:
+          zstd: false
 
+      - name: Verify the three binaries
+        run: |
+          set -e
+          pkg="${{ steps.combine.outputs.build-output }}/mbmb709.demon-debt.geode"
+          unzip -t "$pkg"
+          unzip -Z1 "$pkg" | grep -E '\.dll
+        with:
+          name: Demon-Debt-All-Platforms
+          path: ${{ steps.combine.outputs.build-output }}
+
+          test "$(unzip -Z1 "$pkg" | grep -c '\.so
+        with:
+          name: Demon-Debt-All-Platforms
+          path: ${{ steps.combine.outputs.build-output }}
+)" -eq 2
       - uses: actions/upload-artifact@v4
         with:
           name: Demon-Debt-All-Platforms
