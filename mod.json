@@ -6,11 +6,11 @@
     "mac": "2.2081",
     "ios": "2.2081"
   },
-  "id": "mbmb709.progress-keeper",
-  "name": "Progress Keeper",
+  "id": "mbmb709.demon-debt",
+  "name": "Demon Debt",
   "version": "v1.0.0",
   "developer": "mbmb709",
-  "description": "Create immediate local backups or schedule them by seconds, minutes, or hours from a draggable floating button.",
+  "description": "Beat a new rated online Demon every day. Bank extras or pay off missed days.",
   "tags": [
     "utility",
     "interface",
