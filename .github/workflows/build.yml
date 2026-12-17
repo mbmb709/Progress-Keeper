@@ -41,7 +41,7 @@ jobs:
               assert word not in code,word
           assert code.count("uninstall(")==1 and "self->uninstall(false)" in code
           src=code[code.index("constexpr bool lost"):code.index("int date()")]
-          Path("/tmp/score.cpp").write_text("#include <chrono>\\n#include <cassert>\\n"+src+"""
+          Path("/tmp/score.cpp").write_text("#include <chrono>\n#include <cassert>\n"+src+"""
           int main(){
             assert(charge(-1,1,1)==-1);
             assert(!lost(charge(-1,1,9)));
