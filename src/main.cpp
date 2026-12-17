@@ -166,10 +166,12 @@ class $modify(DebtCell,LevelCell) {
 };
 class $modify(DebtInfo,LevelInfoLayer) {
     void onPlay(CCObject* s){ if(!block(m_level)) LevelInfoLayer::onPlay(s); }
+#ifndef GEODE_IS_WINDOWS
     GUARD(LevelInfoLayer,onClone)
+    GUARD(LevelInfoLayer,onPlayReplay)
+#endif
     GUARD(LevelInfoLayer,onViewProfile)
     GUARD(LevelInfoLayer,onGarage)
-    GUARD(LevelInfoLayer,onPlayReplay)
 };
 class $modify(DebtPlay,PlayLayer) {
     struct Fields { int candidate=0; };
