@@ -47,16 +47,24 @@ jobs:
       - uses: geode-sdk/build-geode-mod/combine@main
         id: combine
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
       - name: Verify the three binaries and metadata
         shell: bash
         run: |
           set -eu
           cp "${{ steps.combine.outputs.build-output }}"/*.geode DemonDebt.geode
-          unzip -t DemonDebt.geode
-          for ext in dll android32.so android64.so; do
-            unzip -Z1 DemonDebt.geode | grep -Fx "mbmb709.demon-debt.$ext"
-          done
-          unzip -p DemonDebt.geode mod.json | jq -e '.id=="mbmb709.demon-debt"'
+          python - <<'PY'
+          import zipfile, json
+          with zipfile.ZipFile("DemonDebt.geode") as pack:
+              assert pack.testzip() is None
+              assert json.loads(pack.read("mod.json"))["id"]=="mbmb709.demon-debt"
+              for ext in ["dll","android32.so","android64.so"]:
+                  binary=pack.read("mbmb709.demon-debt."+ext)
+                  assert binary.startswith(b"MZ" if ext=="dll" else b"\x7fELF")
+                  print(ext,len(binary),"OK")
+          PY
       - uses: actions/upload-artifact@v7
         with:
           archive: false
