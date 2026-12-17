@@ -7,6 +7,8 @@
 #include <Geode/modify/LevelPage.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/LevelBrowserLayer.hpp>
+#include <Geode/modify/AccountHelpLayer.hpp>
 #include <ctime>
 #include <chrono>
 using namespace geode::prelude;
@@ -66,7 +68,7 @@ bool fresh(GJGameLevel* l) {
     return !saved || saved->m_normalPercent.value()<100;
 }
 bool block(GJGameLevel* l) {
-    if (!locked() || demon(l)) return false;
+    if (!locked() || fresh(l)) return false;
     popup(); return true;
 }
 bool shown=false;
@@ -83,7 +85,11 @@ class $modify(DebtMenu,MenuLayer) {
         return true;
     }
     void welcome(float){popup();}
-    void tick(float){balance();}
+    void tick(float){
+        int previous=Mod::get()->getSavedValue<int>("last-day",0);
+        balance();
+        if(previous && previous<Mod::get()->getSavedValue<int>("last-day",0)) popup();
+    }
     GUARD(MenuLayer,onPlay)
     GUARD(MenuLayer,onGarage)
     GUARD(MenuLayer,onMyProfile)
@@ -138,6 +144,22 @@ class $modify(DebtSearch,LevelSearchLayer) {
         if(locked() && s && s->getTag()!=-2 && s->getTag()!=6) return popup();
         LevelSearchLayer::toggleDifficulty(s);
     }
+};
+class $modify(DebtBrowser,LevelBrowserLayer) {
+    void setupLevelBrowser(CCArray* items) {
+        if (!items || !locked()) return LevelBrowserLayer::setupLevelBrowser(items);
+        auto visible=CCArray::create();
+        for(unsigned i=0;i<items->count();++i) {
+            auto item=items->objectAtIndex(i);
+            auto level=typeinfo_cast<GJGameLevel*>(item);
+            if(level && fresh(level)) visible->addObject(item);
+        }
+        LevelBrowserLayer::setupLevelBrowser(visible);
+    }
+};
+class $modify(DebtUnlink,AccountHelpLayer) {
+    GUARD(AccountHelpLayer,onUnlink)
+    GUARD(AccountHelpLayer,onReLogin)
 };
 class $modify(DebtCell,LevelCell) {
     void onClick(CCObject* s){ if(!block(m_level)) LevelCell::onClick(s); }
