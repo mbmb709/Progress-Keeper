@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/LevelPage.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/modify/LevelBrowserLayer.hpp>
@@ -14,6 +15,17 @@ using namespace geode::prelude;
 namespace debt {
 int last = 0, balance = -1;
 bool shown = false;
+constexpr int serial(int y,unsigned m,unsigned d) {
+    using namespace std::chrono;
+    return int(sys_days{year{y}/m/d}.time_since_epoch().count());
+}
+constexpr int charge(int amount,int oldDay,int today) {
+    return today>oldDay ? amount-(today-oldDay) : amount;
+}
+static_assert(charge(-1,40,40)==-1 && charge(-1,40,43)==-4);
+static_assert(charge(-1+3,40,42)==0 && charge(0,42,41)==0);
+static_assert(charge(0,serial(2026,12,31),serial(2027,1,1))==-1);
+static_assert(charge(0,serial(2028,2,28),serial(2028,3,1))==-2);
 int date() {
     auto t = std::time(nullptr);
     std::tm local{};
@@ -23,7 +35,7 @@ int date() {
     localtime_r(&t, &local);
 #endif
     using namespace std::chrono;
-    return int(sys_days{year{1900 + local.tm_year}/unsigned(local.tm_mon+1)/unsigned(local.tm_mday)}.time_since_epoch().count());
+    return serial(1900+local.tm_year,local.tm_mon+1,local.tm_mday);
 }
 void save() {
     auto mod = Mod::get();
@@ -41,7 +53,7 @@ bool sync() {
     }
     if (today<=last) return false;
     shown=false;
-    balance -= today-last;
+    balance=charge(balance,last,today);
     last = today;
     save();
     return true;
@@ -124,6 +136,13 @@ class $modify(DebtMenu, MenuLayer) {
         }
         MenuLayer::onCreator(s);
     }
+    void onFacebook(CCObject* s) { if(!debt::block()) MenuLayer::onFacebook(s); }
+    void onDiscord(CCObject* s) { if(!debt::block()) MenuLayer::onDiscord(s); }
+    void onTwitter(CCObject* s) { if(!debt::block()) MenuLayer::onTwitter(s); }
+    void onTwitch(CCObject* s) { if(!debt::block()) MenuLayer::onTwitch(s); }
+    void onYouTube(CCObject* s) { if(!debt::block()) MenuLayer::onYouTube(s); }
+    void onNewgrounds(CCObject* s) { if(!debt::block()) MenuLayer::onNewgrounds(s); }
+    void onRobTop(CCObject* s) { if(!debt::block()) MenuLayer::onRobTop(s); }
     void onGarage(CCObject* s) { if(!debt::block()) MenuLayer::onGarage(s); }
     void onMyProfile(CCObject* s) { if(!debt::block()) MenuLayer::onMyProfile(s); }
     void onDaily(CCObject* s) { if(!debt::block()) MenuLayer::onDaily(s); }
@@ -131,6 +150,9 @@ class $modify(DebtMenu, MenuLayer) {
     void onAchievements(CCObject* s) { if(!debt::block()) MenuLayer::onAchievements(s); }
     void onOptions(CCObject* s) { if(!debt::block()) MenuLayer::onOptions(s); }
     void onNews(CCObject* s) { if(!debt::block()) MenuLayer::onNews(s); }
+};
+class $modify(DebtPage,LevelPage) {
+    void onPlay(CCObject* s) { if(!debt::block()) LevelPage::onPlay(s); }
 };
 class $modify(DebtOptions,OptionsLayer) {
     void onAccount(CCObject* s) { if(!debt::block()) OptionsLayer::onAccount(s); }
@@ -157,6 +179,13 @@ class $modify(DebtCreator,CreatorLayer) {
     void onWeeklyLevel(CCObject* s) { if(!debt::block()) CreatorLayer::onWeeklyLevel(s); }
 };
 class $modify(DebtSearch,LevelSearchLayer) {
+    void toggleDifficulty(CCObject* s) {
+        if(debt::locked()) {
+            Notification::create("Demon filter locked",NotificationIcon::Info)->show();
+            return;
+        }
+        LevelSearchLayer::toggleDifficulty(s);
+    }
     void onSearchUser(CCObject* s) { if(!debt::block()) LevelSearchLayer::onSearchUser(s); }
     GJSearchObject* getSearchObject(SearchType type, std::string query) {
         auto q=LevelSearchLayer::getSearchObject(type,query);
