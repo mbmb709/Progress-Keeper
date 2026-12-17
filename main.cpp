@@ -223,7 +223,7 @@ class Tools : public geode::Popup {
     }
     bool build() {
         if(!Popup::init(358,294)) return false;
-        setTitle("Demon Debt 1.3.1");
+        setTitle("Demon Debt 1.3.2");
         auto text=[](CCNode* parent,const char* str,float x,float y,float scale) {
             auto label=CCLabelBMFont::create(str,"bigFont.fnt");
             label->setScale(scale); label->setPosition({x,y}); parent->addChild(label);
@@ -678,7 +678,113 @@ class $modify(DebtCreator,CreatorLayer) {
     void onTreasureRoom(CCObject* s) { if(!debt::block()) CreatorLayer::onTreasureRoom(s); }
     void onWeeklyLevel(CCObject* s) { if(!debt::block()) CreatorLayer::onWeeklyLevel(s); }
 };
+#include <Geode/modify/CCMenuItemSpriteExtra.hpp>
+#include <Geode/modify/LevelBrowserLayer.hpp>
+#include "ladder.hpp"
+namespace laddersearch {
+bool backup=true;
+bool matches(int actual,int tier,bool extra) {
+    return actual==tier || (tier==20 && !extra && actual>=20);
+}
+class Pager : public CCMenu {
+    LevelBrowserLayer* browser=nullptr;
+    std::vector<int> ids;
+    int page=0, tier=0;
+    CCLabelBMFont* label=nullptr;
+    CCMenuItemSpriteExtra *prev=nullptr,*next=nullptr;
+public:
+    bool prepare(int t) {
+        if(!CCMenu::init()) return false;
+        tier=t;
+        auto mod=Loader::get()->getLoadedMod(debt::dib);
+        bool extra=!mod || mod->getSettingValue<bool>("enable-extra-difficulties");
+        for(auto const& entry:ladder) if(matches(entry[1],t,extra)) ids.push_back(entry[0]);
+        std::reverse(ids.begin(),ids.end());
+        return !ids.empty();
+    }
+    GJSearchObject* query() {
+        auto q=GJSearchObject::create(SearchType::Type19);
+        std::string list;
+        for(int i=page*10;i<(page+1)*10 && i<int(ids.size());++i) {
+            if(!list.empty()) list+=',';
+            list+=std::to_string(ids[i]);
+        }
+        q->m_searchQuery=list;
+        return q;
+    }
+    void updateLabel() {
+        int count=(int(ids.size())+9)/10;
+        label->setString(fmt::format("DIB {}   {}/{}   ({} levels)",tier,page+1,count,ids.size()).c_str());
+        label->limitLabelWidth(150,.4f,.22f);
+        prev->setVisible(page>0);
+        next->setVisible(page+1<count);
+    }
+    void change(CCObject* sender) {
+        int n=page+static_cast<CCNode*>(sender)->getTag();
+        if(n<0 || n*10>=int(ids.size())) return;
+        page=n;
+        updateLabel();
+        browser->loadPage(query());
+    }
+    void attach(LevelBrowserLayer* b) {
+        browser=b;
+        auto size=CCDirector::sharedDirector()->getWinSize();
+        setPosition({size.width/2,18});
+        label=CCLabelBMFont::create("DIB","bigFont.fnt");addChild(label);
+        for(int dir:{-1,1}) {
+            auto a=CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+            a->setScale(.58f);a->setFlipX(dir>0);
+            auto btn=CCMenuItemSpriteExtra::create(a,this,menu_selector(Pager::change));
+            btn->setTag(dir);btn->setPosition({dir*94.f,0});addChild(btn);
+            if(dir<0) prev=btn; else next=btn;
+        }
+        updateLabel();
+        b->addChild(this,100);
+    }
+};
+}
+class $modify(DebtTierClick,CCMenuItemSpriteExtra) {
+    void activate() {
+        int tier=getTag();
+        bool dibButton=tier>=1 && tier<=30 && std::string_view(getID()).starts_with("search-button-");
+        if(dibButton) {
+            for(auto node=getParent();node;node=node->getParent()) {
+                if(node->getID()!="DIBSearchPopup") continue;
+                if(!laddersearch::backup) break;
+                auto pager=new laddersearch::Pager;
+                if(!pager->prepare(tier)) {delete pager;break;}
+                pager->autorelease();
+                auto browser=LevelBrowserLayer::create(pager->query());
+                if(!browser) break;
+                pager->attach(browser);
+                auto scene=CCScene::create();
+                scene->addChild(browser);
+                CCDirector::sharedDirector()->pushScene(CCTransitionFade::create(.25f,scene));
+                return;
+            }
+        }
+        CCMenuItemSpriteExtra::activate();
+    }
+};
+
 class $modify(DebtSearch,LevelSearchLayer) {
+    void toggleDIB(CCObject* sender) {
+        laddersearch::backup=!laddersearch::backup;
+        static_cast<CCLabelBMFont*>(static_cast<CCMenuItemSpriteExtra*>(sender)->getNormalImage())->setString(laddersearch::backup?"DIB: Local":"DIB: Live");
+        Notification::create(laddersearch::backup?"DIB local list":"DIB original search",NotificationIcon::Info)->show();
+    }
+    bool init(int type) {
+        if(!LevelSearchLayer::init(type)) return false;
+        if(Loader::get()->getLoadedMod(debt::dib)) {
+            auto m=CCMenu::create();m->setPosition({0,0});
+            auto label=CCLabelBMFont::create(laddersearch::backup?"DIB: Local":"DIB: Live","goldFont.fnt");
+            label->setScale(.48f);
+            auto btn=CCMenuItemSpriteExtra::create(label,this,menu_selector(DebtSearch::toggleDIB));
+            btn->setPosition({98,CCDirector::sharedDirector()->getWinSize().height-19});
+            m->addChild(btn); addChild(m,50);
+        }
+        return true;
+    }
     void toggleDifficulty(CCObject* s) {
         auto button = typeinfo_cast<CCNode*>(s);
         bool demon = button && (button->getID() == "demon-filter-button" ||
@@ -692,16 +798,14 @@ class $modify(DebtSearch,LevelSearchLayer) {
     void onSearchUser(CCObject* s) { if(!debt::block()) LevelSearchLayer::onSearchUser(s); }
     GJSearchObject* getSearchObject(SearchType type, std::string query) {
         auto original=LevelSearchLayer::getSearchObject(type,query);
-        if(!debt::locked() || !original) return original;
+        if(!debt::locked() || !original || original->m_searchType==SearchType::Type19) return original;
         auto clean=GJSearchObject::create(SearchType::Search,original->m_searchQuery);
         debt::filter(clean);
         if(original->m_difficulty=="-2") clean->m_demonFilter=original->m_demonFilter;
         return clean;
     }
 };
-// Only constrain searches created by DebtSearch and browse(). Demons In Between
-// passes its own batches of level IDs to LevelBrowserLayer::init and loadPage.
-// Leave those requests intact, including refresh, sorting and pagination.
+// The Live mode passes the original DIB request through unchanged.
 class $modify(DebtInfo,LevelInfoLayer) {
     void onPlay(CCObject* s) {
         if(debt::locked() && !debt::fresh(m_level)) {

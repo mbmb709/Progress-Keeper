@@ -117,6 +117,45 @@ jobs:
           /tmp/practice-test
           echo "100 StartPos and practice sessions passed"
 
+      - name: Generate and verify local DIB index
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, io, re, math, urllib.request, time
+          from pathlib import Path
+          base="https://docs.google.com/spreadsheets/d/1qKlWKpDkOpU1ZF6V6xGfutDY2NvcA8MNPnsv6GBkKPQ/"
+          mapping=[0,1,2,3,4,5,6,7,8,9,10,11,11,12,13,14,14,15,15,16,17,18,19,20,21,21,22,22,23,24,24,25,25,26,26,27,27,28,28,29]
+          def parse(data):
+              rows=csv.reader(io.StringIO(data))
+              for row in rows:
+                  names=[v.strip() for v in row]
+                  if 'ID' in names and 'Tier' in names:
+                      i,j=names.index('ID'),names.index('Tier')
+                      break
+              else: raise ValueError('Missing GDDL headers')
+              ids={}
+              for row in rows:
+                  try:
+                      k=int(row[i].strip())
+                      if not 100<k<2147483647:continue
+                      t=math.floor(float(row[j].strip().replace(',','.'))+0.5)
+                      if t>0: ids[k]=mapping[min(t,39)]
+                  except (IndexError,ValueError,OverflowError):continue
+              if 149992717 in ids: ids[149992717]=30
+              return ids
+          assert parse('ID,Tier\n123,12\n124,3.8\n125,0\n1,3')=={123:11,124:4}
+          for url in ['gviz/tq?tqx=out:csv&sheet=GDDL','gviz/tq?tqx=out:csv&sheet=GDDL&headers=1','export?format=csv&sheet=GDDL']:
+              try:
+                  data=urllib.request.urlopen(base+url,timeout=25).read().decode('utf-8-sig')
+                  ids=parse(data)
+                  assert len(ids)>1000 and len(set(ids.values()))>=19
+                  break
+              except Exception as e: print('GDDL retry:',e)
+          else: raise RuntimeError("Unable to verify GDDL data")
+          print("GDDL verified",len(ids),"levels",len(set(ids.values())),"difficulties")
+          Path("ladder.hpp").write_text("constexpr int ladder[][2]={\n"+''.join('{%d,%d},\n'%(k,ids[k]) for k in sorted(ids))+"};\n")
+          PY
+
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
         with:
