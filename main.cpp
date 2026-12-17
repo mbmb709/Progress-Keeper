@@ -3,7 +3,6 @@
 #include <Geode/modify/LevelPage.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
-#include <Geode/modify/LevelBrowserLayer.hpp>
 #include <Geode/modify/LevelSearchLayer.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/CreatorLayer.hpp>
@@ -349,16 +348,9 @@ class $modify(DebtSearch,LevelSearchLayer) {
         return clean;
     }
 };
-class $modify(DebtBrowser,LevelBrowserLayer) {
-    bool init(GJSearchObject* q) {
-        if(debt::locked()) debt::filter(q);
-        return LevelBrowserLayer::init(q);
-    }
-    void loadPage(GJSearchObject* q) {
-        if(debt::locked()) debt::filter(q);
-        LevelBrowserLayer::loadPage(q);
-    }
-};
+// Only constrain searches created by DebtSearch and browse(). Demons In Between
+// passes its own batches of level IDs to LevelBrowserLayer::init and loadPage.
+// Leave those requests intact, including refresh, sorting and pagination.
 class $modify(DebtInfo,LevelInfoLayer) {
     void onPlay(CCObject* s) {
         if(debt::locked() && !debt::fresh(m_level)) {
