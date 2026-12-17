@@ -33,6 +33,7 @@ void clear(PlayLayer* layer) {
 }
 class Tools : public geode::Popup {
     CCLabelBMFont *values[6]{};
+    CCLabelBMFont *captions[5]{};
     CCMenu* controls=nullptr;
     CCLabelBMFont* footer=nullptr;
     void refresh() {
@@ -43,6 +44,7 @@ class Tools : public geode::Popup {
         values[2]->setString(layout?"ON":"OFF");
         values[3]->setString(showStats?"ON":"OFF");
         values[4]->setString(checkpoints?"ON":"OFF");
+        for(int i=0;i<5;++i) { values[i]->setVisible(selected); captions[i]->setVisible(selected); }
         bool later=PlayLayer::get() && (selected!=(active!=nullptr));
         footer->setString(later?"Mode changes on next level entry":selected?"Practice - No progress or credit":"Normal - Training tools off");
         footer->limitLabelWidth(310,.46f,.2f);
@@ -85,6 +87,7 @@ class Tools : public geode::Popup {
         for(int i=0;i<5;++i) {
             float y=171-29*i;
             auto label=text(m_mainLayer,labels[i],26,y,.45f);
+            captions[i]=label;
             label->setAnchorPoint({0,.5f});
             values[i]=text(m_mainLayer,"OFF",242,y,.44f);
             values[i]->setColor({119,228,255});
@@ -114,7 +117,7 @@ public:
         auto scene=d->getRunningScene();
         if(!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;
         auto p=PlayLayer::get();
-        bool round=p && !p->m_isPaused && !p->m_hasCompletedLevel;
+        bool round=p && !p->m_hasCompletedLevel;
         auto menu=scene->getChildByID("mbmb709.demon-debt/tools");
         if(round) { if(menu) menu->setVisible(false); return; }
         if(!menu) {
@@ -163,7 +166,7 @@ class $modify(DrillScores,GJGameLevel) {
 };
 class $modify(DrillClock,GJBaseGameLayer) {
     void update(float dt) {
-        if(drill::active==this && !drill::active->m_isPaused) {
+        if(drill::active && static_cast<GJBaseGameLayer*>(drill::active)==static_cast<GJBaseGameLayer*>(this) && !drill::active->m_isPaused) {
             dt*=drill::speeds[drill::rate];
             drill::protection-=dt;
             drill::timer+=dt;
@@ -178,6 +181,19 @@ class $modify(DrillLayout,GameObject) {
     }
 };
 class $modify(DrillPause,PauseLayer) {
+    void openDrillPanel(CCObject*) { drill::Tools::open(); }
+    void customSetup() {
+        PauseLayer::customSetup();
+        auto menu=CCMenu::create();
+        menu->setPosition({0,0});
+        auto icon=GJDifficultySprite::create(6,GJDifficultyName::Short);
+        icon->setScale(.82f);
+        auto button=CCMenuItemSpriteExtra::create(icon,this,menu_selector(DrillPause::openDrillPanel));
+        auto size=CCDirector::sharedDirector()->getWinSize();
+        button->setPosition({size.width-23,size.height*.68f});
+        menu->addChild(button);
+        addChild(menu,1000);
+    }
     void onNormalMode(CCObject* s) {
         if(drill::active) {
             drill::selected=false;
@@ -617,7 +633,7 @@ class $modify(DebtPlay,PlayLayer) {
         drill::clear(this);
     }
     void checkDebt(float) {
-        if(!m_fields->practice && !m_fields->leaving && !m_fields->candidate && !m_hasCompletedLevel && debt::locked()) {
+        if(!m_fields->leaving && !m_fields->candidate && !m_hasCompletedLevel && debt::locked() && (!m_fields->practice || !debt::fresh(m_level))) {
             m_fields->leaving=true;
             onQuit();
         }
