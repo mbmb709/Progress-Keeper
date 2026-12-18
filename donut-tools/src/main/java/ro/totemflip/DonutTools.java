@@ -22,7 +22,7 @@ import net.minecraft.world.phys.*;
 import org.lwjgl.glfw.GLFW;
 
 public final class DonutTools {
-    static boolean pearl, armor, market=true, redstone;
+    static boolean pearl, armor, market=true, redstone, enemyHealth=true;
     static int ticks, armorLimit=20, crop=0, size=1, recipePage=0;
     static String armorStatus="", pearlStatus="", redstoneStatus="";
     static final Map<EquipmentSlot,Integer> lastWarnings=new EnumMap<>(EquipmentSlot.class);
@@ -135,21 +135,22 @@ public final class DonutTools {
 
     public static class ToolsScreen extends Screen {
         final int page;int left,top,w,h;
-        public ToolsScreen(int page){super(Component.literal("Donut Tools 1.9.1"));this.page=page;}
+        public ToolsScreen(int page){super(Component.literal("Donut Tools 1.9.2"));this.page=page;}
         void open(int page){Minecraft.getInstance().gui.setScreen(new ToolsScreen(page));}
         @Override public boolean isPauseScreen(){return false;}
         @Override public boolean keyPressed(KeyEvent event){if(event.key()==GLFW.GLFW_KEY_ESCAPE){onClose();return true;}if(event.key()==GLFW.GLFW_KEY_TAB||event.key()==GLFW.GLFW_KEY_BACKSPACE)return true;return super.keyPressed(event);}
-        String[] labels(){return new String[]{"Netherite Ingot Flip","Valuable Finder","Pearl Trajectory","Armor Alert","Crafting Profit Finder","AI Farm Designer","Redstone Debugger"};}
-        String[] states(){return new String[]{ChoiceUI.flipRunning()?"ACTIVE":"OFF",ChoiceUI.mode()==2?"ACTIVE":"OFF",pearl?"ON":"OFF",armor?"ON":"OFF",market?"SCAN ON":"SCAN OFF","OPEN",redstone?"ON":"OFF"};}
+        String[] labels(){return new String[]{"Netherite Ingot Flip","Valuable Finder","Pearl Trajectory","Armor Alert","Crafting Profit Finder","AI Farm Designer","Redstone Debugger","Enemy Health"};}
+        String[] states(){return new String[]{ChoiceUI.flipRunning()?"ACTIVE":"OFF",ChoiceUI.mode()==2?"ACTIVE":"OFF",pearl?"ON":"OFF",armor?"ON":"OFF",market?"SCAN ON":"SCAN OFF","OPEN",redstone?"ON":"OFF",enemyHealth?"ON":"OFF"};}
         void title(GuiGraphicsExtractor g,String title){g.centeredText(font,title,width/2,top+9,0xFFFFFFFF);}
-        void row(GuiGraphicsExtractor g,int y,String label,String right,int mx,int my){boolean hover=mx>=left+8&&mx<left+w-8&&my>=y&&my<y+20;
-            g.fill(left+8,y,left+w-8,y+20,hover?0xFF365069:0xFF223445);g.text(font,label,left+14,y+6,0xFFFFFFFF);int x=left+w-14-font.width(right);g.text(font,right,x,y+6,right.equals("OFF")||right.equals("SCAN OFF")?0xFFFF9E9E:0xFF8FF0AC);}
+        void row(GuiGraphicsExtractor g,int y,String label,String right,int mx,int my){row(g,y,label,right,mx,my,20);}
+        void row(GuiGraphicsExtractor g,int y,String label,String right,int mx,int my,int rh){boolean hover=mx>=left+8&&mx<left+w-8&&my>=y&&my<y+rh;
+            g.fill(left+8,y,left+w-8,y+rh,hover?0xFF365069:0xFF223445);g.text(font,label,left+14,y+(rh-8)/2,0xFFFFFFFF);int x=left+w-14-font.width(right);g.text(font,right,x,y+(rh-8)/2,right.equals("OFF")||right.equals("SCAN OFF")?0xFFFF9E9E:0xFF8FF0AC);}
         void line(GuiGraphicsExtractor g,int y,String s,int color){g.text(font,s,left+12,y,color);}
         @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float delta){
             w=Math.min(440,width-16);h=Math.min(244,height-12);left=(width-w)/2;top=(height-h)/2;
             g.fill(left,top,left+w,top+h,0xEE121D29);g.outline(left,top,w,h,0xFF466781);
-            if(page==0){title(g,"DONUT TOOLS 1.9.1  |  7 TOOLS");String[] names=labels(),statuses=states();for(int i=0;i<names.length;i++)row(g,top+25+i*21,names[i],statuses[i],mx,my);
-                line(g,top+179,"TAB / Backspace: menu  |  Click: toggle / open",0xFFACC4D7);line(g,top+193,"Armor warning threshold: "+armorLimit+"% (click to change)",0xFFACC4D7);line(g,top+207,"Pearl preview appears while holding an ender pearl.",0xFFACC4D7);}
+            if(page==0){title(g,"DONUT TOOLS 1.9.2  |  8 TOOLS");String[] names=labels(),statuses=states();for(int i=0;i<names.length;i++)row(g,top+25+i*19,names[i],statuses[i],mx,my,18);
+                line(g,top+181,"TAB / Backspace: menu  |  Click: toggle / open",0xFFACC4D7);line(g,top+194,"Armor warning threshold: "+armorLimit+"% (click to change)",0xFFACC4D7);line(g,top+207,"Enemy Health: look at a player or mob.",0xFFACC4D7);}
             else if(page==1){title(g,"CRAFTING PROFIT FINDER");row(g,top+25,"Market capture: open /ah and /order listings",market?"ON":"OFF",mx,my);
                 List<Profit> p=profits();line(g,top+50,"Known prices: "+buy.size()+" AH / "+sell.size()+" orders  |  "+p.size()+" recipes",0xFFACC4D7);line(g,top+64,"Profit/craft; AH estimates include 2% fee.",0xFFACC4D7);
                 int start=Math.min(recipePage*6,Math.max(0,(p.size()-1)/6*6));recipePage=start/6;
@@ -166,7 +167,7 @@ public final class DonutTools {
             case 1->new String[]{"9x9 cane tile, repeat "+n+" times", "W S S W S S W S W  (W water, S soil)", "Every row is 9 blocks long.", "Materials: "+(45*n)+" sand/dirt & cane, "+(36*n)+" water cells", "Ensure every cane has adjacent water.","Harvest upper two blocks, keep the base."};
             default->new String[]{"9x9 cactus tile, repeat "+n+" times", "C . C . C . C . C / alternate empty rows", "Materials: "+(25*n)+" sand & cactus", "Keep all four sides free; add collection below.", "Footprint "+(81*n)+" blocks (excluding storage).", "Server growth and limits affect output."};};}
         @Override public boolean mouseClicked(MouseButtonEvent e,boolean doubleClick){if(e.button()!=0||e.x()<left+8||e.x()>left+w-8)return super.mouseClicked(e,doubleClick);int y=(int)e.y()-top;
-            if(page==0){int index=(y-25)/21;if(y>=25&&y<25+7*21){switch(index){case 0->ChoiceUI.toggleFlip(Minecraft.getInstance());case 1->ChoiceUI.toggleFinder(Minecraft.getInstance());case 2->pearl=!pearl;case 3->{armor=!armor;lastWarnings.clear();}case 4->open(1);case 5->open(2);case 6->redstone=!redstone;}return true;}
+            if(page==0){int index=(y-25)/19;if(y>=25&&y<25+8*19){switch(index){case 0->ChoiceUI.toggleFlip(Minecraft.getInstance());case 1->ChoiceUI.toggleFinder(Minecraft.getInstance());case 2->pearl=!pearl;case 3->{armor=!armor;lastWarnings.clear();}case 4->open(1);case 5->open(2);case 6->redstone=!redstone;case 7->enemyHealth=!enemyHealth;}return true;}
                 if(y>=190&&y<=206){armorLimit=armorLimit==10?20:armorLimit==20?30:armorLimit==30?40:10;lastWarnings.clear();return true;}}
             if(page==1){if(y>=25&&y<45){market=!market;return true;}if(y>=183&&y<203){recipePage=(recipePage+1)%Math.max(1,(profits().size()+5)/6);return true;}if(y>=208&&y<228){open(0);return true;}}
             if(page==2){if(y>=25&&y<45){crop=(crop+1)%3;return true;}if(y>=48&&y<68){size=size==8?1:size*2;return true;}if(y>=183&&y<203){Minecraft.getInstance().keyboardHandler.setClipboard(String.join("\n",farmPlan(crop,size)));return true;}if(y>=208&&y<228){open(0);return true;}}

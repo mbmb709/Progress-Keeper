@@ -37,7 +37,7 @@ public final class ChoiceUI {
         DonutTools.tick(mc);
         if (pressed && mc.player!=null) {
             if(mc.gui.screen()==null){
-                System.out.println("[DonutTools] Opening unified 7-tool menu (TAB/Backspace)");
+                System.out.println("[DonutTools] Opening unified 8-tool menu (TAB/Backspace)");
                 mc.gui.setScreen(new DonutTools.ToolsScreen(0));return;
             }
             if(mc.gui.screen() instanceof DonutTools.ToolsScreen){mc.gui.setScreen(null);return;}
