@@ -11,6 +11,17 @@ int last=0, balance=-1;
 bool shown=false, ended=false, restored=false;
 constexpr bool lost(int amount) { return amount<=-10; }
 static_assert(!lost(-9) && lost(-10) && lost(-11));
+// Geometry Dash stores Hard Demon as 0. Only call for verified Demons.
+constexpr int reward(int difficulty) {
+    switch (difficulty) {
+        case 3: return 1;  // Easy
+        case 4: return 2;  // Medium
+        case 0: return 4;  // Hard
+        case 5: return 8;  // Insane
+        case 6: return 16; // Extreme
+        default: return 0;
+    }
+}
 constexpr int serial(int y,unsigned m,unsigned d) {
     using namespace std::chrono;
     return int(sys_days{year{y}/m/d}.time_since_epoch().count());
@@ -101,24 +112,31 @@ bool fresh(GJGameLevel* l) {
 class Status : public geode::Popup {
 public:
     bool build(bool loss) {
-        if(!Popup::init(310,178)) return false;
+        if(!Popup::init(310,214)) return false;
         setID("mbmb709.demon-debt/status");
         setTitle(loss?"challange lost":"Demon Debt");
         auto icon=GJDifficultySprite::create(6,GJDifficultyName::Short);
-        icon->setPosition({119,108});
+        icon->setPosition({119,148});
         m_mainLayer->addChild(icon);
         auto label=CCLabelBMFont::create(value().c_str(),"bigFont.fnt");
         label->setColor(balance<0 ? ccColor3B{255,96,88}:ccColor3B{120,255,140});
         label->limitLabelWidth(92.f,1.f,.32f);
-        label->setPosition({189,108}); m_mainLayer->addChild(label);
+        label->setPosition({189,148}); m_mainLayer->addChild(label);
         auto line=[&](const char* t,float y) {
             auto l=CCLabelBMFont::create(t,"bigFont.fnt");
             l->limitLabelWidth(280,.46f,.23f);
             l->setPosition({155,y});
             m_mainLayer->addChild(l);
         };
-        line(loss?"challange lost":"First Demon clear +1   /   Midnight -1",62);
-        line(loss?"Uninstalling Demon Debt": "Challenge ends at -10",41);
+        if(loss) {
+            line("challange lost",93);
+            line("Uninstalling Demon Debt",65);
+        } else {
+            line("Easy +1    Medium +2    Hard +4",102);
+            line("Insane +8    Extreme +16",81);
+            line("First clears only   /   Midnight -1",57);
+            line("Challenge ends at -10",38);
+        }
         if(restored) line("Restart to reload previously paused mods",19);
         return true;
     }
@@ -206,12 +224,13 @@ class $modify(DebtPlay,PlayLayer) {
         int id=m_fields->candidate;
         bool valid=!debt::ended && id && !m_isPracticeMode && !m_isTestMode && debt::demon(m_level)
             && id==m_level->m_levelID.value() && !Mod::get()->hasSavedValue(debt::key(id));
+        const int points=valid ? debt::reward(static_cast<int>(m_level->m_demonDifficulty)) : 0;
         PlayLayer::levelComplete();
-        if(!valid || m_level->m_normalPercent.value()<100 || !GameStatsManager::sharedState()->hasCompletedLevel(m_level)) return;
+        if(points==0 || m_level->m_normalPercent.value()<100 || !GameStatsManager::sharedState()->hasCompletedLevel(m_level)) return;
         debt::sync();
         if(debt::lost(debt::balance) || debt::ended) return;
         Mod::get()->setSavedValue(debt::key(id),true);
-        ++debt::balance;
+        debt::balance+=points;
         debt::save();
         m_fields->candidate=0;
     }
