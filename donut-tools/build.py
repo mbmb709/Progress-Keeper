@@ -43,27 +43,32 @@ def relocate(data):
         i+=1
     out.extend(data[p:]);return bytes(out)
 
-dest=ROOT/'dist'/'NetheriteFlip-ValuableFinder-26.2-Tools.jar';dest.parent.mkdir(exist_ok=True)
+dest=ROOT/'dist'/'NetheriteFlip-ValuableFinder-26.2-TAB-FIX.jar';dest.parent.mkdir(exist_ok=True)
 base=TMP/'base.jar';base.write_bytes(base64.b64decode((ROOT/'base.jar.b64').read_text(encoding='ascii')))
 with zipfile.ZipFile(base) as old, zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as out:
     original=set(old.namelist()); assert 'ro/totemflip/ChoiceUI.class' in original
     for entry in old.infolist():
         name=entry.filename;contents=old.read(entry)
+        if name=='ro/totemflip/ChoiceUI$ModeScreen.class':
+            # The old two-choice renderer is replaced with the compiled seven-tool alias.
+            continue
         if name.startswith('ro/totemflip/ChoiceUI') and name.endswith('.class'):
             out.writestr(name.replace('ChoiceUI','LegacyChoiceUI'),relocate(contents));continue
         if name=='fabric.mod.json':
-            mod=json.loads(contents);mod['version']='1.9.0+26.2-tools';mod['name']='Netherite Flip + Valuable Finder + Donut Tools';mod['description']='Original flip and finder, plus TAB tools: trajectory, armor alert, crafting analysis, farm planner and redstone diagnostics.';contents=json.dumps(mod,indent=2).encode()
+            mod=json.loads(contents);mod['version']='1.9.1+26.2-tab-fix';mod['name']='Netherite Flip + Valuable Finder + Donut Tools';mod['description']='Unified seven-tool menu on TAB and Backspace; trajectory, armor alert, crafting analysis, farm planner and redstone diagnostics.';contents=json.dumps(mod,indent=2).encode()
         out.writestr(entry,contents)
     for f in classes.rglob('*.class'):out.write(f,f.relative_to(classes).as_posix())
     for f in inputs:out.write(f,'source/'+f.relative_to(source).as_posix())
-    out.writestr('README_TOOLS.txt','TAB opens Donut Tools. Backspace retains the old selector. Click old entries to activate/stop; the trading and Finder implementation is preserved. Pearl preview is approximate and uses local particles. Armor threshold defaults to 20%. Crafting prices are from recent visible market pages only; no automatic purchases. Farm Designer is an offline rule-based planner, not a remote LLM. Redstone debugger reports visible block properties and adjacent signals. Check server rules. Java 25, Minecraft 26.2 Fabric.\n')
+    out.writestr('README_TOOLS.txt','TAB and Backspace both open the same seven-tool menu. The old two-button screen has been removed. Click old entries to activate/stop; the trading and Finder implementation is preserved. Pearl preview is approximate and uses local particles. Armor threshold defaults to 20%. Crafting prices are from recent visible market pages only; no automatic purchases. Farm Designer is an offline rule-based planner, not a remote LLM. Redstone debugger reports visible block properties and adjacent signals. Check server rules. Java 25, Minecraft 26.2 Fabric.\n')
 with zipfile.ZipFile(dest) as z, zipfile.ZipFile(base) as old:
     assert z.testzip() is None
     names=z.namelist();assert len(names)==len(set(names)), 'duplicate jar entries'
-    required=['ro/totemflip/ChoiceUI.class','ro/totemflip/LegacyChoiceUI.class','ro/totemflip/LegacyChoiceUI$ModeScreen.class','ro/totemflip/DonutTools.class','ro/totemflip/DonutTools$ToolsScreen.class']
+    required=['ro/totemflip/ChoiceUI.class','ro/totemflip/LegacyChoiceUI.class','ro/totemflip/LegacyChoiceUI$ModeScreen.class','ro/totemflip/ChoiceUI$ModeScreen.class','ro/totemflip/DonutTools.class','ro/totemflip/DonutTools$ToolsScreen.class']
     assert all(n in names for n in required)
     assert z.read('ro/totemflip/TotemFlipMod.class')==old.read('ro/totemflip/TotemFlipMod.class')
     assert z.read('ro/alexandru/spawnerfinder/SpawnerFinderClient.class')==old.read('ro/alexandru/spawnerfinder/SpawnerFinderClient.class')
+    for n in ('ro/totemflip/LegacyChoiceUI$ModeScreen.class','ro/totemflip/ChoiceUI$ModeScreen.class'):
+        assert b'ro/totemflip/DonutTools$ToolsScreen' in z.read(n),'old selector renderer must be replaced'
     for n in required: assert z.read(n)[:4]==b'\xca\xfe\xba\xbe'
 print(dest, 'size',dest.stat().st_size,'sha256',hashlib.sha256(dest.read_bytes()).hexdigest())
 

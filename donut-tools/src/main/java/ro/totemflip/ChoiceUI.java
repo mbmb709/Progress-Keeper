@@ -7,7 +7,7 @@ import org.lwjgl.glfw.GLFW;
 
 /** Compatibility bridge: the original implementation is retained byte-for-byte, with its class name relocated. */
 public final class ChoiceUI {
-    private static boolean tab, wasTab;
+    private static boolean tab, wasTab, backspace, wasBackspace;
     private static final Class<?> LEGACY = legacy();
     private static Class<?> legacy() {
         try { return Class.forName("ro.totemflip.LegacyChoiceUI"); }
@@ -32,18 +32,24 @@ public final class ChoiceUI {
     }
     public static void tick(Minecraft mc) {
         tab = GLFW.glfwGetKey(mc.getWindow().handle(),GLFW.GLFW_KEY_TAB)==GLFW.GLFW_PRESS;
-        boolean pressed=tab&&!wasTab;wasTab=tab;
+        backspace = GLFW.glfwGetKey(mc.getWindow().handle(),GLFW.GLFW_KEY_BACKSPACE)==GLFW.GLFW_PRESS;
+        boolean pressed=(tab&&!wasTab)||(backspace&&!wasBackspace);wasTab=tab;wasBackspace=backspace;
         DonutTools.tick(mc);
-        if (pressed && mc.player!=null && mc.gui.screen()==null) {
-            mc.gui.setScreen(new DonutTools.ToolsScreen(0));
-            return;
+        if (pressed && mc.player!=null) {
+            if(mc.gui.screen()==null){
+                System.out.println("[DonutTools] Opening unified 7-tool menu (TAB/Backspace)");
+                mc.gui.setScreen(new DonutTools.ToolsScreen(0));return;
+            }
+            if(mc.gui.screen() instanceof DonutTools.ToolsScreen){mc.gui.setScreen(null);return;}
         }
-        // Do not hand the TAB press back to the old trading/scan key handlers.
-        if (!tab && !(mc.gui.screen() instanceof DonutTools.ToolsScreen))
+        // Never send either menu key to the old two-choice selector.
+        if (!tab && !backspace && !(mc.gui.screen() instanceof DonutTools.ToolsScreen))
             invoke("tick",new Class<?>[]{Minecraft.class},mc);
     }
     public static boolean consumeFinderKey(KeyMapping key) {
-        if (tab || Minecraft.getInstance().gui.screen() instanceof DonutTools.ToolsScreen) {
+        Minecraft mc=Minecraft.getInstance();
+        boolean held=GLFW.glfwGetKey(mc.getWindow().handle(),GLFW.GLFW_KEY_TAB)==GLFW.GLFW_PRESS || GLFW.glfwGetKey(mc.getWindow().handle(),GLFW.GLFW_KEY_BACKSPACE)==GLFW.GLFW_PRESS;
+        if (held || backspace || tab || mc.gui.screen() instanceof DonutTools.ToolsScreen) {
             while(key.consumeClick()){} return false;
         }
         return Boolean.TRUE.equals(invoke("consumeFinderKey",new Class<?>[]{KeyMapping.class},key));

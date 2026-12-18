@@ -133,12 +133,12 @@ public final class DonutTools {
     static String money(double v){return String.format(Locale.ROOT,"%,.0f",v);}
     static String pretty(String id){return id.replace('_',' ');}
 
-    public static final class ToolsScreen extends Screen {
+    public static class ToolsScreen extends Screen {
         final int page;int left,top,w,h;
-        ToolsScreen(int page){super(Component.literal("Donut Tools"));this.page=page;}
+        public ToolsScreen(int page){super(Component.literal("Donut Tools 1.9.1"));this.page=page;}
         void open(int page){Minecraft.getInstance().gui.setScreen(new ToolsScreen(page));}
         @Override public boolean isPauseScreen(){return false;}
-        @Override public boolean keyPressed(KeyEvent event){if(event.key()==GLFW.GLFW_KEY_ESCAPE||event.key()==GLFW.GLFW_KEY_TAB){onClose();return true;}return super.keyPressed(event);}
+        @Override public boolean keyPressed(KeyEvent event){if(event.key()==GLFW.GLFW_KEY_ESCAPE){onClose();return true;}if(event.key()==GLFW.GLFW_KEY_TAB||event.key()==GLFW.GLFW_KEY_BACKSPACE)return true;return super.keyPressed(event);}
         String[] labels(){return new String[]{"Netherite Ingot Flip","Valuable Finder","Pearl Trajectory","Armor Alert","Crafting Profit Finder","AI Farm Designer","Redstone Debugger"};}
         String[] states(){return new String[]{ChoiceUI.flipRunning()?"ACTIVE":"OFF",ChoiceUI.mode()==2?"ACTIVE":"OFF",pearl?"ON":"OFF",armor?"ON":"OFF",market?"SCAN ON":"SCAN OFF","OPEN",redstone?"ON":"OFF"};}
         void title(GuiGraphicsExtractor g,String title){g.centeredText(font,title,width/2,top+9,0xFFFFFFFF);}
@@ -148,8 +148,8 @@ public final class DonutTools {
         @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float delta){
             w=Math.min(440,width-16);h=Math.min(244,height-12);left=(width-w)/2;top=(height-h)/2;
             g.fill(left,top,left+w,top+h,0xEE121D29);g.outline(left,top,w,h,0xFF466781);
-            if(page==0){title(g,"DONUT TOOLS  |  TAB");String[] names=labels(),statuses=states();for(int i=0;i<names.length;i++)row(g,top+25+i*21,names[i],statuses[i],mx,my);
-                line(g,top+179,"Click = toggle / open  |  Backspace = legacy menu",0xFFACC4D7);line(g,top+193,"Armor warning threshold: "+armorLimit+"% (click to change)",0xFFACC4D7);line(g,top+207,"Pearl preview appears while holding an ender pearl.",0xFFACC4D7);}
+            if(page==0){title(g,"DONUT TOOLS 1.9.1  |  7 TOOLS");String[] names=labels(),statuses=states();for(int i=0;i<names.length;i++)row(g,top+25+i*21,names[i],statuses[i],mx,my);
+                line(g,top+179,"TAB / Backspace: menu  |  Click: toggle / open",0xFFACC4D7);line(g,top+193,"Armor warning threshold: "+armorLimit+"% (click to change)",0xFFACC4D7);line(g,top+207,"Pearl preview appears while holding an ender pearl.",0xFFACC4D7);}
             else if(page==1){title(g,"CRAFTING PROFIT FINDER");row(g,top+25,"Market capture: open /ah and /order listings",market?"ON":"OFF",mx,my);
                 List<Profit> p=profits();line(g,top+50,"Known prices: "+buy.size()+" AH / "+sell.size()+" orders  |  "+p.size()+" recipes",0xFFACC4D7);line(g,top+64,"Profit/craft; AH estimates include 2% fee.",0xFFACC4D7);
                 int start=Math.min(recipePage*6,Math.max(0,(p.size()-1)/6*6));recipePage=start/6;
