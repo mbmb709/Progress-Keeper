@@ -20,8 +20,10 @@ def tap(node):
 
 def find(label):
     for attempt in range(5):
-        for node in nodes():
-            if node.get("text", "").casefold() == label.casefold():
+        visible = nodes()
+        print(label, [node.get("text") for node in visible if node.get("text")], flush=True)
+        for node in visible:
+            if " ".join(node.get("text", "").casefold().split()) == " ".join(label.casefold().split()):
                 return node
         if attempt >= 1:
             width,height=map(int,re.findall(r"([0-9]+)x([0-9]+)",shell("wm","size"))[-1])
@@ -39,8 +41,11 @@ for i, amount in [(1, "10"), (2, "5")]:
     fields = [node for node in nodes() if node.get("class") == "android.widget.EditText"]
     tap(fields[i])
     shell("input", "text", amount)
-    shell("input", "keyevent", "4")
+    if "mInputShown=true" in shell("dumpsys", "input_method"):
+        shell("input", "keyevent", "4")
 tap(find("Continuă"))
+time.sleep(2)
+print(shell("run-as", "ro.panousolar.app", "cat", "shared_prefs/solar.xml"), flush=True)
 shell("am", "force-stop", "ro.panousolar.app")
 launch()
 find("15,00 lei  ·  beneficiu estimat")
