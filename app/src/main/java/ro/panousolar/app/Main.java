@@ -25,13 +25,14 @@ public class Main extends Activity {
     private boolean open, busy, foreground;
     private String status="";
     private CancellationSignal signal;
+    private AlertDialog activeDialog;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private LocalDate today(){return LocalDate.now(ZONE);}
     private JSONObject json(String key){try{return new JSONObject(prefs.getString(key,"{}"));}catch(Exception e){return new JSONObject();}}
     public void onCreate(Bundle b){super.onCreate(b); getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(INK); prefs=getSharedPreferences("solar",MODE_PRIVATE);}
     protected void onStart(){super.onStart();foreground=true; if(prefs.getBoolean("lock",false)){locked();prompt(false);}else{open=true;home();}}
-    protected void onStop(){foreground=false;if(signal!=null) signal.cancel(); if(prefs.getBoolean("lock",false)){open=false;locked();} super.onStop();}
+    protected void onStop(){foreground=false;if(activeDialog!=null)activeDialog.dismiss();if(signal!=null) signal.cancel(); if(prefs.getBoolean("lock",false)){open=false;locked();} super.onStop();}
     protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
     int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     void pad(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
@@ -73,7 +74,13 @@ public class Main extends Activity {
         else if(prefs.contains("synced"))text(live,"Citit la "+prefs.getString("synced",""),14,MUTED,false);
         if(!status.isEmpty())text(page,status,15,MUTED,false);
         button(page,busy?"Se sincronizează…":prefs.contains("session")?"Actualizează datele":"Conectează Deye Cloud",()->{if(prefs.contains("session"))sync();else connect();}).setEnabled(!busy);
-        JSONObject rows=json("days");LocalDate end=today();LocalDate start=LocalDate.parse(prefs.getString("since",end.withDayOfMonth(1).toString()));
+        boolean cloud=prefs.contains("session");
+        if(!cloud)button(page,"Introdu o zi manual",this::manual);
+        JSONObject rows=json(cloud?"days":"manual");LocalDate end=today();LocalDate start=LocalDate.parse(prefs.getString("since",end.withDayOfMonth(1).toString()));
+        if(!cloud && rows.length()>0){
+            for(Iterator<String> it=rows.keys();it.hasNext();){LocalDate d=LocalDate.parse(it.next());if(d.isBefore(start))start=d;}
+            text(page,"Istoric introdus manual",15,MUTED,true);
+        }
         report("Astăzi",end,end,rows);report("Săptămâna aceasta",end.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),end,rows);
         report("Luna aceasta",end.withDayOfMonth(1),end,rows);report("Total din "+start,start,end,rows);
         text(page,"Economia este estimată din consum minus energia cumpărată. Încărcarea bateriei din rețea poate influența estimarea. Tarifele curente se aplică întregii perioade.",14,MUTED,false);
@@ -99,8 +106,25 @@ public class Main extends Activity {
     void dialog(String title,LinearLayout f,Runnable submit){
         ScrollView s=new ScrollView(this);s.addView(f);
         AlertDialog d=new AlertDialog.Builder(this).setTitle(title).setView(s).setNegativeButton("Renunță",null).setPositiveButton("Continuă",null).create();
-        d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);d.show();
+        activeDialog=d;d.setOnDismissListener(ignored->{if(activeDialog==d)activeDialog=null;});d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);d.show();
         d.getButton(-1).setOnClickListener(v->{try{submit.run();d.dismiss();}catch(RuntimeException ex){toast(ex.getMessage());}});
+    }
+    void manual(){
+        LinearLayout form=form();
+        EditText date=field(form,"Data · AAAA-LL-ZZ",today().toString(),1);
+        EditText sell=field(form,"Energie injectată · kWh","",8194);
+        EditText self=field(form,"Energie solară folosită acasă · kWh","",8194);
+        text(form,"Introdu totalurile zilei. O nouă salvare pentru aceeași dată actualizează valorile.",14,MUTED,false);
+        dialog("Înregistrare zilnică",form,()->{
+            try {
+                LocalDate d=LocalDate.parse(value(date));
+                double g=Double.parseDouble(value(sell).replace(',','.')),h=Double.parseDouble(value(self).replace(',','.'));
+                if(d.isAfter(today())||d.getYear()<2000||g<0||h<0||!Double.isFinite(g)||!Double.isFinite(h))throw new Exception();
+                JSONObject values=json("manual");
+                values.put(d.toString(),new JSONObject().put("gridValue",g).put("consumptionValue",h).put("purchaseValue",0));
+                prefs.edit().putString("manual",values.toString()).apply();home();
+            } catch(Exception e){throw new IllegalArgumentException("Verifică data și cele două valori în kWh.");}
+        });
     }
     void settings(){
         LinearLayout f=form();EditText sell=field(f,"Vânzare · lei/kWh",prefs.getString("sell","0.70"),8194);
@@ -117,16 +141,26 @@ public class Main extends Activity {
     String value(EditText e){return e.getText().toString().trim();}
     void connect(){LinearLayout f=form();text(f,"Cont Deye OpenAPI · Europa. Introdu datele direct pe telefon. Parola și AppSecret sunt folosite doar pentru obținerea sesiunii.",15,MUTED,false);
         button(f,"Deschide portalul Deye",()->startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://developer.deyecloud.com/"))));
-        EditText id=field(f,"App ID","",1),secret=field(f,"App Secret","",129),email=field(f,"E-mail Deye","",33),pw=field(f,"Parola Deye","",129),station=field(f,"ID centrală (Station ID)",prefs.contains("station")?String.valueOf(prefs.getLong("station",0)):"",2);
+        EditText id=field(f,"App ID","",1),secret=field(f,"App Secret","",129),email=field(f,"E-mail Deye","",33),pw=field(f,"Parola Deye","",129),station=field(f,"Station ID · opțional pentru o singură centrală",prefs.contains("station")?String.valueOf(prefs.getLong("station",0)):"",2);
         dialog("Conectare Deye Cloud",f,()->{
             String app=value(id),key=value(secret),mail=value(email),pass=pw.getText().toString();
-            long sid;try{sid=Long.parseLong(value(station));if(sid<=0)throw new Exception();}catch(Exception ex){throw new IllegalArgumentException("Introdu ID-ul numeric al centralei.");}
+            long selected;try{selected=value(station).isEmpty()?0:Long.parseLong(value(station));if(selected<0)throw new Exception();}catch(Exception ex){throw new IllegalArgumentException("Introdu ID-ul numeric al centralei.");}
             if(app.isEmpty()||key.isEmpty()||mail.isEmpty()||pass.isEmpty())throw new IllegalArgumentException("Completează toate câmpurile.");
             run("Se conectează la Deye…",()->{
                 String tok=Cloud.login(app,key,mail,pass);
+                long sid=selected;LocalDate initial=today().withDayOfMonth(1);
+                if(selected==0){
+                    JSONObject list=Cloud.post("/station/list",new JSONObject().put("page",1).put("size",2),tok);
+                    JSONArray stations=list.getJSONArray("stationList");
+                    if(stations.length()==0)throw new Exception("Contul OpenAPI nu are acces la nicio centrală.");
+                    if(stations.length()>1||list.optInt("total")>1)throw new Exception("Sunt mai multe centrale. Reconectează cu Station ID.");
+                    JSONObject stationInfo=stations.getJSONObject(0);sid=stationInfo.getLong("id");
+                    String since=stationInfo.optString("startOperatingTime","");
+                    if(since.length()>=10)try {LocalDate d=LocalDate.parse(since.substring(0,10));if(d.getYear()>=2000 && !d.isAfter(today()))initial=d;}catch(java.time.DateTimeException ignored){}
+                }
                 JSONObject snap=latest(tok,sid);
                 SharedPreferences.Editor ed=prefs.edit();
-                if(prefs.getLong("station",0)!=sid) ed.remove("days").remove("since");
+                if(prefs.getLong("station",0)!=sid) ed.remove("days").putString("since",initial.toString());
                 ed.putString("session",Cloud.seal(tok)).putLong("station",sid).putString("snapshot",snap.toString()).apply();
                 history(tok,sid);
             });
