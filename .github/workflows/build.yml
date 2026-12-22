@@ -7,6 +7,18 @@ on:
       - "**"
 
 jobs:
+  connectivity:
+    name: Check sync and editor endpoints
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        run: |
+          set -eu
+          base=https://duo-editor-100k-production.up.railway.app
+          curl --retry 2 -fsS "$base/demon-debt/health" | jq -e '.service == "Demon Debt"'
+          test "$(curl -sS -X POST -o /dev/null -w '%{http_code}' "$base/demon-debt/sync")" = 401
+          curl -fsS "$base/health" | grep -F "Duo Editor 100K"
+
   build:
     strategy:
       fail-fast: false

@@ -117,10 +117,14 @@ struct Entry {
     int id;
     long long time;
     std::string name;
+    bool operator==(Entry const&) const = default;
 };
 using Ledger=std::map<int,Entry>;
 Ledger history;
 int owner=-1;
+int verifiedOwner=-1;
+using Steady=std::chrono::steady_clock;
+Steady::time_point nextPoll{};
 int account() { return GJAccountManager::sharedState()->m_accountID; }
 std::string ledgerKey(int id) { return "history-v3-"+std::to_string(id); }
 
@@ -147,7 +151,7 @@ void persistHistory() { Mod::get()->setSavedValue(ledgerKey(owner),encode(histor
 void loadHistory() {
     int id=account();
     if(id==owner) return;
-    owner=id;
+    owner=id; verifiedOwner=-1; nextPoll={};
     auto mod=Mod::get();
     history=decode(mod->getSavedValue<matjson::Value>(ledgerKey(id),matjson::Value::array()));
     if(!mod->hasSavedValue("history-legacy-owner")) {
@@ -170,8 +174,6 @@ void loadHistory() {
         (void)mod->saveData();
     }
 }
-using Steady=std::chrono::steady_clock;
-Steady::time_point nextPoll{};
 bool busy=false;
 std::string cloudStatus="Local";
 void pollCloud() {
@@ -192,7 +194,7 @@ void pollCloud() {
             if(!res.ok() || !data || data.unwrap()["account"].asInt().unwrapOr(-1)!=id) {cloudStatus="Offline - retry pending";return;}
             auto& payload=data.unwrap();
             auto remote=decode(payload["rows"]);
-            if(remote.size()>=history.size()) {
+            if(remote.size()>=history.size() && remote!=history) {
                 auto mod=Mod::get();
                 // Keep all original offline clear records even when another device wins.
                 auto archive=decode(mod->getSavedValue<matjson::Value>("archive-"+std::to_string(id),matjson::Value::array()));
@@ -205,7 +207,7 @@ void pollCloud() {
                 }
                 history=std::move(remote);persistHistory();save();
             }
-            cloudStatus="Synced";
+            verifiedOwner=id; cloudStatus="Synced";
         });
     });
 }
@@ -348,6 +350,7 @@ void display() {
     if(ended) return;
     sync();
     auto loss=lost(balance);
+    if(loss && account()>0 && verifiedOwner!=account()) return;
     auto scene=CCDirector::sharedDirector()->getRunningScene();
     if(!scene) return;
     if(auto prev=scene->getChildByID("mbmb709.demon-debt/status")) {
