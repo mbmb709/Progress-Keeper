@@ -178,21 +178,14 @@ void pollCloud() {
     loadHistory();
     if(owner<=0 || busy || Steady::now()<nextPoll) return;
     nextPoll=Steady::now()+std::chrono::minutes(2);
-    auto host=Mod::get()->getSettingValue<std::string>("cloud-host");
-    if(host.empty()) {cloudStatus="Local - cloud not configured";return;}
-    // Only the owner's explicitly configured Workers service may receive an Argon token.
-    if(!host.starts_with("demon-debt-sync.") || !host.ends_with(".workers.dev") ||
-        host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.")!=std::string::npos) {
-        cloudStatus="Invalid cloud host";return;
-    }
     int id=owner;
     busy=true; cloudStatus="Syncing";
-    async::spawn(argon::startAuth(),[id,host](Result<std::string> auth) {
+    async::spawn(argon::startAuth(),[id](Result<std::string> auth) {
         if(id!=account() || !auth) {busy=false;cloudStatus="Offline";return;}
         auto body=matjson::makeObject({{"account",id},{"rows",encode(history)},{"balance",balance},{"day",last}});
         auto request=web::WebRequest();
         request.followRedirects(false).timeout(asp::Duration::fromSecs(20)).header("Authorization","Bearer "+auth.unwrap()).bodyJSON(body);
-        async::spawn(request.post("https://"+host+"/sync"),[id](web::WebResponse res) {
+        async::spawn(request.post("https://duo-editor-100k-production.up.railway.app/demon-debt/sync"),[id](web::WebResponse res) {
             busy=false;
             if(id!=account() || owner!=id) return;
             auto data=res.json();
