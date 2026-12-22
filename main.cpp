@@ -7,11 +7,21 @@
 #include <charconv>
 #include <map>
 #include <climits>
+#include <Geode/utils/web.hpp>
+#include <Geode/utils/async.hpp>
+#if __has_include(<dankmeme.argon/include/argon.hpp>)
+#include <dankmeme.argon/include/argon.hpp>
+#elif __has_include(<dankmeme.argon/argon.hpp>)
+#include <dankmeme.argon/argon.hpp>
+#else
+#include <argon.hpp>
+#endif
 #include <tuple>
 using namespace geode::prelude;
 
 namespace debt {
 int last=0, balance=-1;
+int scoreOwner=-1;
 bool shown=false, ended=false, restored=false;
 constexpr bool lost(int amount) { return amount<=-10; }
 static_assert(!lost(-9) && lost(-10) && lost(-11));
@@ -50,6 +60,8 @@ int date() {
 }
 void save() {
     auto mod = Mod::get();
+    mod->setSavedValue("date-"+std::to_string(scoreOwner),last);
+    mod->setSavedValue("balance-"+std::to_string(scoreOwner),balance);
     mod->setSavedValue("date", last);
     mod->setSavedValue("balance", balance);
     if (auto result = mod->saveData(); !result)
@@ -76,6 +88,8 @@ void sync() {
     if(ended) return;
     int today=date();
     if(today<=0) return;
+    int active=GJAccountManager::sharedState()->m_accountID;
+    if(active!=scoreOwner) {last=0;scoreOwner=active;}
     if(!last) {
         auto self=Mod::get();
         restoreLegacy();
@@ -83,8 +97,11 @@ void sync() {
             self->setSavedValue("ended-v2",false);
             last=today; balance=-1;
         } else {
-            last=self->getSavedValue<int>("date",today);
-            balance=self->getSavedValue<int>("balance",-1);
+            bool inherit=!self->hasSavedValue("score-legacy-owner") ||
+                (active>0 && self->getSavedValue<int>("score-legacy-owner",-1)==0);
+            last=self->getSavedValue<int>("date-"+std::to_string(active),inherit?self->getSavedValue<int>("date",today):today);
+            balance=self->getSavedValue<int>("balance-"+std::to_string(active),inherit?self->getSavedValue<int>("balance",-1):-1);
+            if(inherit) self->setSavedValue("score-legacy-owner",active);
             if(last<=0) last=today;
         }
         if(today<=last) save();
@@ -159,6 +176,53 @@ void loadHistory() {
         (void)mod->saveData();
     }
 }
+using Steady=std::chrono::steady_clock;
+Steady::time_point nextPoll{};
+bool busy=false;
+std::string cloudStatus="Local";
+void pollCloud() {
+    loadHistory();
+    if(owner<=0 || busy || Steady::now()<nextPoll) return;
+    nextPoll=Steady::now()+std::chrono::minutes(2);
+    auto host=Mod::get()->getSettingValue<std::string>("cloud-host");
+    if(host.empty()) {cloudStatus="Local - cloud not configured";return;}
+    // Only the owner's explicitly configured Workers service may receive an Argon token.
+    if(!host.starts_with("demon-debt-sync.") || !host.ends_with(".workers.dev") ||
+        host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.")!=std::string::npos) {
+        cloudStatus="Invalid cloud host";return;
+    }
+    int id=owner;
+    busy=true; cloudStatus="Syncing";
+    async::spawn(argon::startAuth(),[id,host](Result<std::string> auth) {
+        if(id!=account() || !auth) {busy=false;cloudStatus="Offline";return;}
+        auto body=matjson::makeObject({{"account",id},{"rows",encode(history)},{"balance",balance},{"day",last}});
+        auto request=web::WebRequest();
+        request.followRedirects(false).timeout(asp::Duration::fromSecs(20)).header("Authorization","Bearer "+auth.unwrap()).bodyJSON(body);
+        async::spawn(request.post("https://"+host+"/sync"),[id](web::WebResponse res) {
+            busy=false;
+            if(id!=account() || owner!=id) return;
+            auto data=res.json();
+            if(!res.ok() || !data || data.unwrap()["account"].asInt().unwrapOr(-1)!=id) {cloudStatus="Offline - retry pending";return;}
+            auto& payload=data.unwrap();
+            auto remote=decode(payload["rows"]);
+            if(remote.size()>=history.size()) {
+                auto mod=Mod::get();
+                // Keep all original offline clear records even when another device wins.
+                auto archive=decode(mod->getSavedValue<matjson::Value>("archive-"+std::to_string(id),matjson::Value::array()));
+                for(auto const& [level,e]:history) insertEntry(archive,e);
+                mod->setSavedValue("archive-"+std::to_string(id),encode(archive));
+                if(remote.size()>history.size()) {
+                    auto b=payload["balance"].asInt().unwrapOr(balance);
+                    auto d=payload["day"].asInt().unwrapOr(last);
+                    balance=charge(static_cast<int>(b),static_cast<int>(d),last);
+                }
+                history=std::move(remote);persistHistory();save();
+            }
+            cloudStatus="Synced";
+        });
+    });
+}
+
 std::tm localClock(std::time_t time) {
     std::tm result{};
 #ifdef _WIN32
@@ -229,6 +293,7 @@ class History : public geode::Popup {
         if(list.empty()) line("No clears in this period",94);
         if(page>0) button("Prev",4,108,27);
         if(page+1<pages) button("Next",5,282,27);
+        line(cloudStatus,9,.27f);
         line(std::to_string(page+1)+" / "+std::to_string(pages),27);
     }
 public:
@@ -329,6 +394,7 @@ public:
         auto menu=scene->getChildByID("mbmb709.demon-debt/balance");
         if(ended) { if(menu) menu->setVisible(false); return; }
         sync();
+        pollCloud();
         if(!shown || lost(balance)) { display(); return; }
         auto p=PlayLayer::get();
         if(p && !p->m_isPaused && !p->m_hasCompletedLevel) {
@@ -383,6 +449,7 @@ class $modify(DebtPlay,PlayLayer) {
         if(debt::lost(debt::balance) || debt::ended) return;
         debt::insertEntry(debt::history,{id,std::time(nullptr),std::string(m_level->m_levelName)});
         debt::persistHistory();
+        debt::nextPoll={};
         debt::balance+=points;
         debt::save();
         m_fields->candidate=0;

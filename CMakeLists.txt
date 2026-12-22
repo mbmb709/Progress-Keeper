@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DemonDebt VERSION 2.1.0)
+project(DemonDebt VERSION 2.2.0)
 set(CMAKE_CXX_STANDARD 23)
 add_library(DemonDebt SHARED main.cpp)
 add_subdirectory($ENV{GEODE_SDK} geode)

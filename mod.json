@@ -6,7 +6,18 @@
   },
   "id": "mbmb709.demon-debt",
   "name": "Demon Debt",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "developer": "mbmb709",
-  "description": "Daily first-clear counter. At -10 or below Demon Debt uninstalls itself. No gameplay restrictions."
+  "description": "Daily first-clear counter. At -10 or below Demon Debt uninstalls itself. No gameplay restrictions.",
+  "dependencies": {
+    "dankmeme.argon": ">=2.0.0"
+  },
+  "settings": {
+    "cloud-host": {
+      "type": "string",
+      "name": "Private sync server",
+      "description": "Hostname of your trusted Demon Debt Workers Free service. Leave blank for local history.",
+      "default": ""
+    }
+  }
 }
