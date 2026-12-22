@@ -9,9 +9,6 @@
   "version": "2.2.0",
   "developer": "mbmb709",
   "description": "Daily first-clear counter. At -10 or below Demon Debt uninstalls itself. No gameplay restrictions.",
-  "dependencies": {
-    "dankmeme.argon": ">=2.0.0"
-  },
   "settings": {
     "cloud-host": {
       "type": "string",

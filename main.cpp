@@ -9,13 +9,7 @@
 #include <climits>
 #include <Geode/utils/web.hpp>
 #include <Geode/utils/async.hpp>
-#if __has_include(<dankmeme.argon/include/argon.hpp>)
-#include <dankmeme.argon/include/argon.hpp>
-#elif __has_include(<dankmeme.argon/argon.hpp>)
-#include <dankmeme.argon/argon.hpp>
-#else
-#include <argon.hpp>
-#endif
+#include <argon/argon.hpp>
 #include <tuple>
 using namespace geode::prelude;
 
