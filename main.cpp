@@ -4,6 +4,10 @@
 #include <Geode/ui/Popup.hpp>
 #include <chrono>
 #include <ctime>
+#include <charconv>
+#include <map>
+#include <climits>
+#include <tuple>
 using namespace geode::prelude;
 
 namespace debt {
@@ -98,12 +102,152 @@ bool demon(GJGameLevel* l) {
         && (l->m_demon.value()!=0 || int(l->m_difficulty)>=6);
 }
 std::string key(int id) { return "clear-"+std::to_string(id); }
+struct Entry {
+    int id;
+    long long time;
+    std::string name;
+};
+using Ledger=std::map<int,Entry>;
+Ledger history;
+int owner=-1;
+int account() { return GJAccountManager::sharedState()->m_accountID; }
+std::string ledgerKey(int id) { return "history-v3-"+std::to_string(id); }
+
+matjson::Value encode(Ledger const& data) {
+    auto out=matjson::Value::array();
+    for(auto const& [id,e]:data)
+        out.push(matjson::makeObject({{"id",id},{"time",e.time},{"name",e.name}}));
+    return out;
+}
+void insertEntry(Ledger& dest,Entry e) {
+    if(e.id<=0) return;
+    auto it=dest.find(e.id);
+    if(it==dest.end() || (!it->second.time && e.time) ||
+       (e.time && e.time<it->second.time)) dest[e.id]=std::move(e);
+}
+Ledger decode(matjson::Value const& rows) {
+    Ledger out;
+    if(rows.isArray()) for(auto const& r:rows)
+        insertEntry(out,{r["id"].asInt().unwrapOr(0)>INT_MAX?0:static_cast<int>(r["id"].asInt().unwrapOr(0)),
+            r["time"].asInt().unwrapOr(0),r["name"].asString().unwrapOr("")});
+    return out;
+}
+void persistHistory() { Mod::get()->setSavedValue(ledgerKey(owner),encode(history)); }
+void loadHistory() {
+    int id=account();
+    if(id==owner) return;
+    owner=id;
+    auto mod=Mod::get();
+    history=decode(mod->getSavedValue<matjson::Value>(ledgerKey(id),matjson::Value::array()));
+    if(!mod->hasSavedValue("history-legacy-owner")) {
+        for(auto const& v:mod->getSaveContainer()) {
+            auto k=v.getKey().value_or("");
+            if(!k.starts_with("clear-") || !v.asBool().unwrapOr(false)) continue;
+            int level=0;
+            auto [end,err]=std::from_chars(k.data()+6,k.data()+k.size(),level);
+            if(err==std::errc{} && end==k.data()+k.size()) insertEntry(history,{level,0,""});
+        }
+        persistHistory();
+        mod->setSavedValue("history-legacy-owner",id);
+        (void)mod->saveData();
+    }
+    if(id>0 && mod->getSavedValue<int>("history-legacy-owner",-1)==0) {
+        auto guest=decode(mod->getSavedValue<matjson::Value>(ledgerKey(0),matjson::Value::array()));
+        for(auto const& [key,e]:guest) insertEntry(history,e);
+        persistHistory();
+        mod->setSavedValue("history-legacy-owner",id);
+        (void)mod->saveData();
+    }
+}
+std::tm localClock(std::time_t time) {
+    std::tm result{};
+#ifdef _WIN32
+    localtime_s(&result,&time);
+#else
+    localtime_r(&time,&result);
+#endif
+    return result;
+}
+std::string stamp(std::tm const& tm,char const* format) {
+    char buf[40]{};
+    std::strftime(buf,sizeof(buf),format,&tm);
+    return buf;
+}
+class History : public geode::Popup {
+    int mode=0,page=0;
+    CCMenu* controls=nullptr;
+    CCNode* rows=nullptr;
+    void line(std::string const& text,float y,float scale=.44f) {
+        auto label=CCLabelBMFont::create(text.c_str(),"bigFont.fnt");
+        label->limitLabelWidth(368,scale,.17f);
+        label->setPosition({195,y}); rows->addChild(label);
+    }
+    void button(char const* name,int tag,float x,float y) {
+        auto sprite=ButtonSprite::create(name); sprite->setScale(.52f);
+        auto b=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(History::select));
+        b->setTag(tag); b->setPosition({x,y}); controls->addChild(b);
+    }
+    void select(CCObject* sender) {
+        int tag=static_cast<CCNode*>(sender)->getTag();
+        if(tag<4) {mode=tag;page=0;} else page+=tag==4?-1:1;
+        render();
+    }
+    void render() {
+        rows->removeAllChildrenWithCleanup(true);
+        controls->removeAllChildrenWithCleanup(true);
+        char const* titles[]={"Daily","Weekly","Monthly","Total"};
+        for(int i=0;i<4;i++) button(titles[i],i,69+i*84,193);
+        auto now=localClock(std::time(nullptr));
+        int today=serial(now.tm_year+1900,now.tm_mon+1,now.tm_mday);
+        std::map<std::string,int> counts;
+        std::vector<Entry> list;
+        for(auto const& [id,e]:history) {
+            if(e.time) {
+                auto day=localClock(e.time);
+                int number=serial(day.tm_year+1900,day.tm_mon+1,day.tm_mday);
+                ++counts[stamp(day,"%Y-%m-%d")];
+                if(mode==0 && number!=today) continue;
+                if(mode==1 && (number<today-(now.tm_wday+6)%7 || number>today)) continue;
+                if(mode==2 && (day.tm_year!=now.tm_year || day.tm_mon!=now.tm_mon)) continue;
+            } else if(mode!=3) continue;
+            list.push_back(e);
+        }
+        std::sort(list.begin(),list.end(),[](auto const& a,auto const& b){return std::tie(a.time,a.id)>std::tie(b.time,b.id);});
+        line(std::string(titles[mode])+" - "+std::to_string(list.size())+" demons",166,.55f);
+        if(mode==3) {
+            auto best=std::max_element(counts.begin(),counts.end(),[](auto const& a,auto const& b){return a.second<b.second;});
+            line(best==counts.end()?"Best day: no dated clears yet":"Best day: "+best->first+"  ("+std::to_string(best->second)+")",147);
+        }
+        constexpr int perPage=5;
+        int pages=std::max(1,(static_cast<int>(list.size())+perPage-1)/perPage);
+        page=std::clamp(page,0,pages-1);
+        for(int n=0;n<perPage && page*perPage+n<int(list.size());n++) {
+            auto const& e=list[page*perPage+n];
+            auto when=e.time?stamp(localClock(e.time),"%Y-%m-%d %H:%M"):"Date unknown";
+            line(when+"   "+(e.name.empty()?"ID "+std::to_string(e.id):e.name),126-18*n);
+        }
+        if(list.empty()) line("No clears in this period",94);
+        if(page>0) button("Prev",4,108,27);
+        if(page+1<pages) button("Next",5,282,27);
+        line(std::to_string(page+1)+" / "+std::to_string(pages),27);
+    }
+public:
+    bool build() {
+        if(!Popup::init(390,245)) return false;
+        setTitle("History"); loadHistory();
+        rows=CCNode::create(); m_mainLayer->addChild(rows);
+        controls=CCMenu::create(); controls->setPosition({0,0});m_mainLayer->addChild(controls);
+        render();return true;
+    }
+};
+
 bool fresh(GJGameLevel* l) {
     if(!demon(l)) return false;
     int id=l->m_levelID.value();
     auto stats=GameStatsManager::sharedState();
     auto saved=GameLevelManager::sharedState()->getSavedLevel(id);
-    return !Mod::get()->hasSavedValue(key(id)) && l->m_normalPercent.value()<100
+    loadHistory();
+    return !history.contains(id) && l->m_normalPercent.value()<100
         && (!saved || saved->m_normalPercent.value()<100)
         && !stats->hasCompletedOnlineLevel(id) && !stats->hasCompletedLevel(l)
         && !stats->hasCompletedDemonLevel(l) && !stats->hasCompletedGauntletLevel(id);
@@ -111,6 +255,10 @@ bool fresh(GJGameLevel* l) {
 
 class Status : public geode::Popup {
 public:
+    void openHistory(CCObject*) {
+        auto h=new History;
+        if(h->build()) {h->autorelease(); h->show();} else delete h;
+    }
     bool build(bool loss) {
         if(!Popup::init(310,214)) return false;
         setID("mbmb709.demon-debt/status");
@@ -135,9 +283,12 @@ public:
             line("Easy +1    Medium +2    Hard +4",102);
             line("Insane +8    Extreme +16",81);
             line("First clears only   /   Midnight -1",57);
-            line("Challenge ends at -10",38);
+            line("Challenge ends at -10",40);
+            auto btn=CCMenuItemSpriteExtra::create(ButtonSprite::create("History"),this,menu_selector(Status::openHistory));
+            btn->setScale(.48f);
+            auto menu=CCMenu::create(); menu->setPosition({155,20});menu->addChild(btn);m_mainLayer->addChild(menu);
         }
-        if(restored) line("Restart to reload previously paused mods",19);
+        if(restored && loss) line("Restart to reload previously paused mods",19);
         return true;
     }
 };
@@ -213,23 +364,25 @@ class $modify(DebtMenu,MenuLayer) {
     }
 };
 class $modify(DebtPlay,PlayLayer) {
-    struct Fields { int candidate=0; };
+    struct Fields { int candidate=0; int owner=0; };
     bool init(GJGameLevel* level,bool skip) {
         int id=!debt::ended && debt::fresh(level)?level->m_levelID.value():0;
         if(!PlayLayer::init(level,skip)) return false;
-        m_fields->candidate=id;
+        m_fields->candidate=id; m_fields->owner=debt::account();
         return true;
     }
     void levelComplete() {
         int id=m_fields->candidate;
-        bool valid=!debt::ended && id && !m_isPracticeMode && !m_isTestMode && debt::demon(m_level)
-            && id==m_level->m_levelID.value() && !Mod::get()->hasSavedValue(debt::key(id));
+        debt::loadHistory();
+        bool valid=m_fields->owner==debt::owner && !debt::ended && id && !m_isPracticeMode && !m_isTestMode && debt::demon(m_level)
+            && id==m_level->m_levelID.value() && !debt::history.contains(id);
         const int points=valid ? debt::reward(static_cast<int>(m_level->m_demonDifficulty)) : 0;
         PlayLayer::levelComplete();
         if(points==0 || m_level->m_normalPercent.value()<100 || !GameStatsManager::sharedState()->hasCompletedLevel(m_level)) return;
         debt::sync();
         if(debt::lost(debt::balance) || debt::ended) return;
-        Mod::get()->setSavedValue(debt::key(id),true);
+        debt::insertEntry(debt::history,{id,std::time(nullptr),std::string(m_level->m_levelName)});
+        debt::persistHistory();
         debt::balance+=points;
         debt::save();
         m_fields->candidate=0;
