@@ -416,7 +416,6 @@ public final class RespawnAnchorMiner {
         if(!p.equals(mining)){stopMining(mc);mining=p;}
         if(!mineStarted){mineStarted=mc.gameMode.startDestroyBlock(p,h.getDirection());}
         else mc.gameMode.continueDestroyBlock(p,h.getDirection());
-        mc.player.swing(InteractionHand.MAIN_HAND);
         return true;
     }
     private static int countAnchors(Minecraft mc){
@@ -439,7 +438,7 @@ public final class RespawnAnchorMiner {
     }
     private static boolean canUseWater(Minecraft mc){
         // Water evaporates in the Nether. Refuse all water-dependent transitions there.
-        return !mc.level.dimensionType().ultraWarm() && findBucket(mc,true)>=0;
+        return !mc.level.dimension().identifier().getPath().equals("the_nether") && findBucket(mc,true)>=0;
     }
     private static int findBucket(Minecraft mc,boolean full){
         var inv=mc.player.getInventory();
@@ -459,7 +458,7 @@ public final class RespawnAnchorMiner {
         if(!look(mc,point,false))return false;
         BlockHitResult h=currentRay(mc,!full);
         if(!isHit(h,aim)||(full&&face!=null&&h.getDirection()!=face))return false;
-        mc.gameMode.useItem(mc.player,hand);mc.player.swing(hand);return true;
+        mc.gameMode.useItem(mc.player,hand);return true;
     }
     private static Direction sideToward(BlockPos block,BlockPos adjacent){
         for(Direction d:HORIZONTAL)if(block.getX()+d.getStepX()==adjacent.getX()&&block.getZ()+d.getStepZ()==adjacent.getZ())return d;
