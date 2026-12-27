@@ -32,7 +32,8 @@ public final class RespawnAnchorMiner {
     static String status = "OFF";
     private static final Direction[] HORIZONTAL = {Direction.NORTH,Direction.SOUTH,Direction.WEST,Direction.EAST};
     private static final int MAX_DROP = 12, MAX_CLIMB = 4;
-    private static final int NODE_LIMIT = 6500;
+    private static final int NODE_LIMIT = 7500;
+    private static final int PLAN_RADIUS = 30;
     private static final long RTP_WAIT = 5000;
     private static final double REACH = 4.2;
     private static final Path CONFIG = FabricLoader.getInstance().getConfigDir().resolve("respawn-anchor-miner.properties");
@@ -40,11 +41,22 @@ public final class RespawnAnchorMiner {
     private enum Action { WALK, DIG, DROP, CLIMB }
     private enum Phase { SEARCH, NAVIGATE, MINE, COLLECT, WATER, RETRIEVE, RTP_WAIT }
     private record Step(BlockPos from, BlockPos to, Action action) {}
-    private record Node(BlockPos p, Step first, double g, double f) {}
-    private record Plan(Step step, boolean complete) {}
+    private record Node(BlockPos p, Node parent, Step via, double g, double f) {}
+    private record Plan(List<Step> path, boolean complete, double cost, double remaining) {
+        Step first(){return path.isEmpty()?null:path.get(0);}
+        boolean available(){return !path.isEmpty();}
+    }
     private static Phase phase = Phase.SEARCH;
     private static BlockPos target, brokenAt, mining, waterSource, waterDestination;
     private static Step step, waterStep;
+    private static final Deque<Step> route = new ArrayDeque<>();
+    private static final Set<Step> blocked = new HashSet<>();
+    private static long stepDeadline, stepProgressTime, waterCooldownUntil;
+    private static boolean climbCrossing;
+    private static int fullBucketsBefore;
+    private static double closestStepDistance;
+    private static boolean sprinting;
+    private static float yawVelocity, pitchVelocity;
     private static Object world, session;
     private static long nextAction, waterDeadline, collectDeadline, mineDeadline, lastProgress;
     private static boolean moved, mineStarted, waterPlaced, waterEntered, waterAttempted;
@@ -77,12 +89,57 @@ public final class RespawnAnchorMiner {
         try {Files.createDirectories(CONFIG.getParent()); try(var out=Files.newOutputStream(CONFIG)){p.store(out,"Respawn Anchor Miner");}}
         catch(Exception ex){System.err.println("[Anchor Miner] config: "+ex);}
     }
-    private static void keys(Minecraft mc, boolean up, boolean jump) {
-        if(up||jump||moved) {
+    private static void keys(Minecraft mc, boolean up, boolean jump) {keys(mc,up,jump,false);}
+    private static void keys(Minecraft mc, boolean up, boolean jump, boolean sprint) {
+        sprint=sprint&&up;
+        if(up||jump||moved||sprinting){
             mc.options.keyUp.setDown(up);
             mc.options.keyJump.setDown(jump);
+            mc.options.keySprint.setDown(sprint);
         }
+        if(sprinting&&!sprint&&mc.player!=null)mc.player.setSprinting(false);
+        if(sprint&&mc.player!=null)mc.player.setSprinting(true);
+        sprinting=sprint;
         moved=up||jump;
+    }
+    private static void clearRoute(){
+        route.clear();step=null;lastPlanTick=0;stepDeadline=0;
+        closestStepDistance=Double.MAX_VALUE;stepProgressTime=0;
+    }
+    private static void acceptPlan(Plan p){
+        clearRoute();
+        if(p!=null)route.addAll(p.path());
+    }
+    private static void advanceStep(Minecraft mc,long now){
+        stopMining(mc);
+        step=route.pollFirst();
+        if(step==null)return;
+        // Merge safe straight ground runs. Jump, dig and water actions are never merged.
+        if(step.action==Action.WALK&&step.to.getY()==step.from.getY()){
+            int dx=Integer.signum(step.to.getX()-step.from.getX()),dz=Integer.signum(step.to.getZ()-step.from.getZ());
+            BlockPos start=step.from,end=step.to;
+            for(int i=1;i<6&&!route.isEmpty();i++){
+                Step n=route.peekFirst();
+                if(n.action!=Action.WALK||!n.from.equals(end)||n.to.getY()!=end.getY()||
+                   Integer.signum(n.to.getX()-end.getX())!=dx||Integer.signum(n.to.getZ()-end.getZ())!=dz||!walkEdgeSafe(mc,n.from,n.to))break;
+                end=route.removeFirst().to;
+            }
+            step=new Step(start,end,Action.WALK);
+        }
+        stepDeadline=now+(step.action==Action.DIG?24000:8000);
+        stepProgressTime=now;closestStepDistance=mc.player.position().distanceTo(feet(step.to));
+    }
+    private static void replan(Minecraft mc,boolean rememberFailure){
+        if(rememberFailure&&step!=null){
+            Step b=step;
+            if(step.action==Action.WALK&&step.from.getY()==step.to.getY()&&distance(step.from,step.to)>1.5){
+                int dx=Integer.signum(step.to.getX()-step.from.getX()),dz=Integer.signum(step.to.getZ()-step.from.getZ());
+                BlockPos at=mc.player.blockPosition();
+                b=new Step(at,at.offset(dx,0,dz),Action.WALK);
+            }
+            blocked.add(b);
+        }
+        keys(mc,false,false);stopMining(mc);clearRoute();
     }
     private static void stopMining(Minecraft mc) {
         if(mineStarted && mc.gameMode!=null) mc.gameMode.stopDestroyBlock();
@@ -94,8 +151,8 @@ public final class RespawnAnchorMiner {
     }
     static void stop(Minecraft mc) {
         keys(mc,false,false); stopMining(mc); restoreSlot(mc);
-        running=false; target=null; step=null; waterStep=null; waterSource=null;
-        waterPlaced=false; waterEntered=false; waterAttempted=false;
+        running=false; target=null; clearRoute(); blocked.clear(); waterStep=null; waterSource=null; yawVelocity=pitchVelocity=0;
+        waterPlaced=false; waterEntered=false; waterAttempted=false;climbCrossing=false;waterCooldownUntil=0;
         phase=Phase.SEARCH; status="OFF";
     }
     private static void fail(Minecraft mc,String reason) {
@@ -104,7 +161,7 @@ public final class RespawnAnchorMiner {
     }
     private static void resetSearch(Minecraft mc) {
         keys(mc,false,false); stopMining(mc); restoreSlot(mc);
-        phase=Phase.SEARCH; target=null; step=null; lastPosition=null; nextAction=0;
+        phase=Phase.SEARCH; target=null; clearRoute(); blocked.clear(); lastPosition=null; nextAction=0;
     }
     private static void skip(Minecraft mc,String reason) {
         if(target!=null) skipped.add(target);
@@ -147,9 +204,11 @@ public final class RespawnAnchorMiner {
                 return;
             }
             if(phase==Phase.WATER || phase==Phase.RETRIEVE){waterTick(mc,now);return;}
+            if(now<waterCooldownUntil){keys(mc,false,false);return;}
             if(mc.player.isInLava()){fail(mc,"Lava detected");return;}
             if(phase==Phase.COLLECT){collect(mc,now);return;}
             if(phase==Phase.MINE){
+                if(anchor(mc,target)&&wetAnchor(mc,target)){skip(mc,"Anchor touching water - skipped");return;}
                 if(!anchor(mc,target)){
                     stopMining(mc); keys(mc,false,false); phase=Phase.COLLECT;
                     collectDeadline=now+8000; step=null; status="Collecting anchor"; return;
@@ -166,9 +225,10 @@ public final class RespawnAnchorMiner {
                     rtpOrigin=mc.player.position(); mc.getConnection().sendCommand("rtp");
                     phase=Phase.RTP_WAIT; nextAction=now+RTP_WAIT; skipped.clear();status="RTP - waiting 5 seconds"; return;
                 }
-                phase=Phase.NAVIGATE; step=null; lastPosition=mc.player.position();lastProgress=now;lastPlanTick=0;
+                phase=Phase.NAVIGATE; clearRoute();blocked.clear();lastPosition=mc.player.position();lastProgress=now;
             }
             if(!anchor(mc,target)){resetSearch(mc);return;}
+            if(wetAnchor(mc,target)){skip(mc,"Anchor touching water - skipped");return;}
             status="Anchor "+target.getX()+", "+target.getY()+", "+target.getZ()+" | "+Math.round(mc.player.position().distanceTo(Vec3.atCenterOf(target)))+"m";
             BlockHitResult visible=hit(mc,mc.player.getEyePosition(),Vec3.atCenterOf(target),false);
             if(isHit(visible,target)&&mc.player.getEyePosition().distanceTo(visible.getLocation())<=REACH){
@@ -178,13 +238,24 @@ public final class RespawnAnchorMiner {
                 lastPosition=mc.player.position();lastProgress=now;
             }
             if(now-lastProgress>22000){skip(mc,"No progress; target skipped");return;}
-            if(step!=null && reached(mc,step.to)){step=null;lastPlanTick=0;stopMining(mc);}
-            if(step==null && (lastPlanTick==0||ticks-lastPlanTick>=5)){
-                lastPlanTick=ticks;
-                step=choosePlan(mc,mc.player.blockPosition(),target);
-                if(step==null){skip(mc,"No safe route");return;}
+            if(step!=null&&stepReached(mc,step)){
+                step=null;stepDeadline=0;lastProgress=now;
+            }
+            if(step==null&&!route.isEmpty()) advanceStep(mc,now);
+            if(step==null){
+                // Do not plan from a transient airborne block coordinate during a jump.
+                if(!mc.player.onGround()){keys(mc,false,false);return;}
+                if(lastPlanTick!=0&&ticks-lastPlanTick<5){keys(mc,false,false);return;}
+                Plan plan=choosePlan(mc,mc.player.blockPosition(),target);
+                if(plan==null||!plan.available()){skip(mc,"No safe route");return;}
+                acceptPlan(plan);lastPlanTick=ticks;advanceStep(mc,now);
             }
             if(step==null){keys(mc,false,false);return;}
+            double stepDistance=mc.player.position().distanceTo(feet(step.to));
+            if(stepDistance<closestStepDistance-.12){closestStepDistance=stepDistance;stepProgressTime=now;}
+            if(now>stepDeadline||(step.action==Action.WALK&&now-stepProgressTime>3200)){
+                replan(mc,true);return;
+            }
             execute(mc,step,now);
         } catch(RuntimeException e) {
             System.err.println("[Anchor Miner] "+e);
@@ -201,13 +272,21 @@ public final class RespawnAnchorMiner {
         return b.getFluidState().is(FluidTags.LAVA)||b.is(Blocks.POINTED_DRIPSTONE)||b.is(Blocks.MAGMA_BLOCK)||b.is(Blocks.CACTUS)||b.is(Blocks.FIRE)||b.is(Blocks.SOUL_FIRE)||b.is(Blocks.CAMPFIRE)||b.is(Blocks.SOUL_CAMPFIRE)||b.is(Blocks.POWDER_SNOW);
     }
     private static boolean air(Minecraft mc,BlockPos p){return loaded(mc,p)&&state(mc,p).isAir();}
+    private static boolean passable(Minecraft mc,BlockPos p){
+        return loaded(mc,p)&&!hazard(mc,p)&&state(mc,p).getFluidState().isEmpty()&&state(mc,p).getCollisionShape(mc.level,p).isEmpty();
+    }
     private static boolean water(Minecraft mc,BlockPos p){return loaded(mc,p)&&state(mc,p).getFluidState().is(FluidTags.WATER);}
     private static boolean sourceWater(Minecraft mc,BlockPos p){return water(mc,p)&&state(mc,p).getFluidState().isSource();}
+    private static boolean wetAnchor(Minecraft mc,BlockPos p){
+        if(water(mc,p))return true;
+        for(Direction d:Direction.values())if(water(mc,p.relative(d)))return true;
+        return false;
+    }
     private static boolean floor(Minecraft mc,BlockPos p){
         return loaded(mc,p)&&!hazard(mc,p)&&state(mc,p).getFluidState().isEmpty()&&state(mc,p).isFaceSturdy(mc.level,p,Direction.UP);
     }
     private static boolean safe(Minecraft mc,BlockPos p){
-        if(!air(mc,p)||!air(mc,p.above())||!floor(mc,p.below()))return false;
+        if(!passable(mc,p)||!passable(mc,p.above())||!floor(mc,p.below()))return false;
         for(Direction d:HORIZONTAL)if(hazard(mc,p.relative(d))||hazard(mc,p.below().relative(d))||hazard(mc,p.above().relative(d)))return false;
         return true;
     }
@@ -232,7 +311,7 @@ public final class RespawnAnchorMiner {
                 for(int a=0;a<16;a++)for(int b=0;b<16;b++)for(int c=0;c<16;c++)if(section.getBlockState(a,b,c).is(Blocks.RESPAWN_ANCHOR)){
                     BlockPos p=new BlockPos((x<<4)+a,y+b,(z<<4)+c);
                     double d=Vec3.atCenterOf(p).distanceToSqr(mc.player.position());
-                    if(d<dist&&!skipped.contains(p)){dist=d;best=p;}
+                    if(d<dist&&!skipped.contains(p)&&!wetAnchor(mc,p)){dist=d;best=p;}
                 }
             }
         }
@@ -242,43 +321,76 @@ public final class RespawnAnchorMiner {
     private static Vec3 feet(BlockPos p){return new Vec3(p.getX()+.5,p.getY(),p.getZ()+.5);}
     private static boolean reached(Minecraft mc,BlockPos p){
         Vec3 v=mc.player.position().subtract(feet(p));
-        return Math.hypot(v.x,v.z)<.43&&Math.abs(v.y)<.65;
+        return Math.hypot(v.x,v.z)<.48&&Math.abs(v.y)<.45;
     }
     private static boolean goalReached(Minecraft mc,BlockPos p,BlockPos goal,boolean exact){
         if(exact)return p.equals(goal);
         if(distance(p,goal)>3.4)return false;
         return isHit(hit(mc,feet(p).add(0,1.62,0),Vec3.atCenterOf(goal),false),goal);
     }
+    private static boolean stepReached(Minecraft mc,Step st){
+        Vec3 loc=mc.player.position(),a=feet(st.from),b=feet(st.to);
+        if(st.to.getY()>st.from.getY()&&(!mc.player.onGround()||loc.y<st.to.getY()-.15))return false;
+        if(Math.abs(loc.y-b.y)>.48)return false;
+        if(reached(mc,st.to))return true;
+        double dx=b.x-a.x,dz=b.z-a.z,l=dx*dx+dz*dz;
+        if(l<.01)return false;
+        double progress=((loc.x-a.x)*dx+(loc.z-a.z)*dz)/l;
+        double cross=Math.abs((loc.x-a.x)*dz-(loc.z-a.z)*dx)/Math.sqrt(l);
+        return progress>=.92&&cross<.58&&mc.player.onGround();
+    }
+    private static List<Step> path(Node n){
+        ArrayDeque<Step> out=new ArrayDeque<>();
+        for(Node a=n;a!=null&&a.via!=null;a=a.parent)out.addFirst(a.via);
+        return List.copyOf(out);
+    }
     private static Plan plan(Minecraft mc,BlockPos start,BlockPos goal,boolean dig,boolean wet,boolean exact,int radius){
         PriorityQueue<Node> open=new PriorityQueue<>(Comparator.comparingDouble(Node::f));
         Map<BlockPos,Double> seen=new HashMap<>();
         double initial=distance(start,goal),closest=initial; Node best=null;
-        open.add(new Node(start,null,0,initial));seen.put(start,0.0);
+        open.add(new Node(start,null,null,0,initial));seen.put(start,0.0);
         for(int i=0;i<NODE_LIMIT&&!open.isEmpty();i++){
             Node n=open.poll();
             if(n.g>seen.getOrDefault(n.p,Double.MAX_VALUE))continue;
             double d=distance(n.p,goal);
-            if(n.first!=null&&goalReached(mc,n.p,goal,exact))return new Plan(n.first,true);
-            if(n.first!=null&&d<closest-.2){closest=d;best=n;}
+            if(n.via!=null&&goalReached(mc,n.p,goal,exact))return new Plan(path(n),true,n.g,d);
+            if(n.via!=null&&(d<closest-.12||Math.abs(d-closest)<.12&&best!=null&&n.g<best.g)){
+                closest=d;best=n;
+            }
             for(Step s:neighbors(mc,n.p,dig,wet)){
-                if(Math.abs(s.to.getX()-start.getX())>radius||Math.abs(s.to.getZ()-start.getZ())>radius||Math.abs(s.to.getY()-start.getY())>24)continue;
-                double cost=n.g+switch(s.action){case WALK->1.0+Math.abs(s.to.getY()-s.from.getY())*.35;case DIG->12;case DROP->30+Math.abs(s.to.getY()-s.from.getY());case CLIMB->24;};
+                if(blocked.contains(s))continue;
+                if(Math.abs(s.to.getX()-start.getX())>radius||Math.abs(s.to.getZ()-start.getZ())>radius||Math.abs(s.to.getY()-start.getY())>27)continue;
+                double cost=n.g+switch(s.action){
+                    case WALK->Math.max(1.0,Math.hypot(s.to.getX()-s.from.getX(),s.to.getZ()-s.from.getZ()))+Math.abs(s.to.getY()-s.from.getY())*.12;
+                    case DIG->10;
+                    case DROP->30+Math.abs(s.to.getY()-s.from.getY());
+                    case CLIMB->7+Math.abs(s.to.getY()-s.from.getY())*.65;
+                };
                 if(cost>=seen.getOrDefault(s.to,Double.MAX_VALUE))continue;
-                seen.put(s.to,cost);open.add(new Node(s.to,n.first==null?s:n.first,cost,cost+distance(s.to,goal)));
+                seen.put(s.to,cost);open.add(new Node(s.to,n,s,cost,cost+distance(s.to,goal)));
             }
         }
-        return best==null?new Plan(null,false):new Plan(best.first,false);
+        return best==null?new Plan(List.of(),false,0,initial):new Plan(path(best),false,best.g,closest);
+    }
+    private static boolean walkEdgeSafe(Minecraft mc,BlockPos from,BlockPos to){
+        int dx=to.getX()-from.getX(),dy=to.getY()-from.getY(),dz=to.getZ()-from.getZ();
+        if(Math.abs(dx)>1||Math.abs(dz)>1||Math.abs(dy)>1||dx==0&&dz==0||!safe(mc,to))return false;
+        if(dx!=0&&dz!=0){
+            if(dy!=0)return false; // no diagonal jumping around solid corners
+            return safe(mc,from.offset(dx,0,0))&&safe(mc,from.offset(0,0,dz));
+        }
+        if(dy==1)return passable(mc,from.above().above())&&passable(mc,to.above());
+        if(dy==-1)return passable(mc,to.above().above())&&passable(mc,to.above());
+        return true;
     }
     private static List<Step> neighbors(Minecraft mc,BlockPos p,boolean dig,boolean wet){
-        List<Step> out=new ArrayList<>(16);
+        List<Step> out=new ArrayList<>(24);
         for(Direction dir:HORIZONTAL){
             BlockPos flat=p.relative(dir);
             for(int dy:new int[]{0,1,-1}){
                 BlockPos q=flat.offset(0,dy,0);
-                if(dy==1&&!air(mc,p.above().above()))continue;
-                if(dy==-1&&(!air(mc,flat)||!air(mc,flat.above())))continue;
-                if(safe(mc,q))out.add(new Step(p,q,Action.WALK));
-                else if(dig&&dy==0&&floor(mc,q.below())&&(air(mc,q)||diggable(mc,q))&&(air(mc,q.above())||diggable(mc,q.above())))
+                if(walkEdgeSafe(mc,p,q))out.add(new Step(p,q,Action.WALK));
+                else if(dig&&dy==0&&floor(mc,q.below())&&(passable(mc,q)||diggable(mc,q))&&(passable(mc,q.above())||diggable(mc,q.above())))
                     out.add(new Step(p,q,Action.DIG));
             }
             if(wet){
@@ -292,6 +404,10 @@ public final class RespawnAnchorMiner {
                     if(safe(mc,q)&&validClimb(mc,p,q))out.add(new Step(p,q,Action.CLIMB));
                 }
             }
+        }
+        for(int dx:new int[]{-1,1})for(int dz:new int[]{-1,1}){
+            BlockPos q=p.offset(dx,0,dz);
+            if(walkEdgeSafe(mc,p,q))out.add(new Step(p,q,Action.WALK));
         }
         return out;
     }
@@ -314,43 +430,83 @@ public final class RespawnAnchorMiner {
         if(!safe(mc,to)||!safe(mc,from)||adjacentHazard(mc,to))return false;
         // Water placed at the top must be able to spill down the player's side.
         for(int y=from.getY();y<=to.getY()+1;y++)if(!air(mc,new BlockPos(from.getX(),y,from.getZ())))return false;
-        return floor(mc,to.below())&&feet(from).add(0,1.62,0).distanceTo(Vec3.atCenterOf(to.below()))<=REACH;
+        Direction face=sideToward(to.below(),from);
+        return floor(mc,to.below())&&state(mc,to.below()).isFaceSturdy(mc.level,to.below(),face)
+                &&feet(from).add(0,1.62,0).distanceTo(Vec3.atCenterOf(to.below()))<=REACH;
     }
-    private static Step choosePlan(Minecraft mc,BlockPos start,BlockPos goal){
-        // First test a dry detour at least ten blocks wide; then consider digging.
-        Plan dry=plan(mc,start,goal,false,false,false,24);
-        if(dry.complete)return dry.step;
-        if(dry.step!=null&&distance(start,goal)>12)return dry.step;
-        Plan dig=plan(mc,start,goal,true,false,false,24);
-        if(dig.complete)return dig.step;
-        if(dry.step!=null)return dry.step;
-        if(dig.step!=null&&distance(start,goal)>12)return dig.step;
-        if(canUseWater(mc)){
-            Plan wet=plan(mc,start,goal,true,true,false,24);
-            if(wet.step!=null){
-                if(wet.step.action==Action.DROP||wet.step.action==Action.CLIMB){
-                    Plan bypass=plan(mc,start,wet.step.to,false,false,true,10);
-                    if(bypass.complete&&bypass.step!=null)return bypass.step;
-                }
-                return wet.step;
-            }
+    private static Plan choosePlan(Minecraft mc,BlockPos start,BlockPos goal){
+        Plan dry=plan(mc,start,goal,false,false,false,PLAN_RADIUS);
+        // A short dry route beats mining or placing water.
+        if(dry.complete&&dry.cost<=distance(start,goal)+8)return dry;
+        Plan dig=plan(mc,start,goal,true,false,false,PLAN_RADIUS);
+        Plan wet=canUseWater(mc)?plan(mc,start,goal,true,true,false,PLAN_RADIUS):null;
+        List<Plan> candidates=new ArrayList<>();
+        if(dry.available())candidates.add(dry);
+        if(dig.available())candidates.add(dig);
+        if(wet!=null&&wet.available())candidates.add(wet);
+        if(candidates.isEmpty())return null;
+        // Prefer a complete route; compare meaningful remaining distance for partial routes.
+        candidates.sort(Comparator.comparingDouble(p->(p.complete?0:10000+p.remaining*7)+p.cost));
+        Plan best=candidates.get(0);
+        Step first=best.first();
+        if(first!=null&&first.action==Action.DROP){
+            Plan bypass=plan(mc,start,first.to,false,false,true,10);
+            if(bypass.complete&&bypass.available())return bypass;
         }
-        return dig.step;
+        return best;
     }
     private static float wrap(float x){x%=360;if(x>=180)x-=360;if(x< -180)x+=360;return x;}
     private static float clamp(float x,float min,float max){return Math.max(min,Math.min(max,x));}
+    private static float approachAngle(float delta,float velocity,float maxSpeed){
+        float desired=clamp(delta*.52f,-maxSpeed,maxSpeed);
+        float next=velocity+clamp(desired-velocity,-5.5f,5.5f);
+        if(Math.signum(next)!=Math.signum(delta))next=0;
+        if(Math.abs(next)>Math.abs(delta))next=delta;
+        return next;
+    }
     private static boolean look(Minecraft mc,Vec3 point,boolean horizontal){
         Vec3 d=point.subtract(mc.player.getEyePosition());
-        float yaw=(float)(Math.toDegrees(Math.atan2(d.z,d.x))-90);
-        float pitch=horizontal?0:(float)-Math.toDegrees(Math.atan2(d.y,Math.hypot(d.x,d.z)));
-        float delta=wrap(yaw-mc.player.getYRot());
-        mc.player.setYRot(mc.player.getYRot()+clamp(delta,-12,12));
-        mc.player.setXRot(clamp(mc.player.getXRot()+clamp(pitch-mc.player.getXRot(),-12,12),-90,90));
-        return Math.abs(wrap(yaw-mc.player.getYRot()))<8&&(horizontal||Math.abs(pitch-mc.player.getXRot())<5);
+        float yaw=Math.hypot(d.x,d.z)<.08?mc.player.getYRot():(float)(Math.toDegrees(Math.atan2(d.z,d.x))-90);
+        float pitch=horizontal?clamp((float)-Math.toDegrees(Math.atan2(d.y,Math.max(1.0,Math.hypot(d.x,d.z)))),-13,15):(float)-Math.toDegrees(Math.atan2(d.y,Math.hypot(d.x,d.z)));
+        // Gentle camera variation on long open walks only. Never perturb block,
+        // bucket or jump aim; this is ordinary camera presentation, not evasion.
+        if(horizontal&&phase==Phase.NAVIGATE&&step!=null&&step.action==Action.WALK&&
+            step.from.getY()==step.to.getY()&&distance(step.from,step.to)>=3&&Math.hypot(d.x,d.z)>2){
+            yaw+=(float)(.65*Math.sin(ticks*.11)+.35*Math.sin(ticks*.047));
+            pitch+=(float)(1.35*Math.sin(ticks*.079)+.45*Math.sin(ticks*.17));
+        }
+        float delta=wrap(yaw-mc.player.getYRot()),dp=pitch-mc.player.getXRot();
+        if(Math.abs(delta)<.3f)yawVelocity=delta;else yawVelocity=approachAngle(delta,yawVelocity, horizontal?14:22);
+        if(Math.abs(dp)<.3f)pitchVelocity=dp;else pitchVelocity=approachAngle(dp,pitchVelocity,horizontal?8:22);
+        mc.player.setYRot(mc.player.getYRot()+yawVelocity);
+        mc.player.setXRot(clamp(mc.player.getXRot()+pitchVelocity,-90,90));
+        return Math.abs(wrap(yaw-mc.player.getYRot()))<(horizontal?13:5)&&(horizontal||Math.abs(pitch-mc.player.getXRot())<3);
     }
-    private static void walk(Minecraft mc,BlockPos dest,boolean jump){
-        boolean aligned=look(mc,feet(dest).add(0,1.62,0),true);
-        keys(mc,aligned,jump&&aligned);
+    private static void walk(Minecraft mc,BlockPos dest,boolean jump,boolean sprint){
+        Vec3 p=feet(dest).add(0,1.35,0);
+        boolean aligned=look(mc,p,true);
+        keys(mc,aligned,jump&&aligned,sprint&&aligned);
+    }
+    private static void walk(Minecraft mc,BlockPos dest,boolean jump){walk(mc,dest,jump,false);}
+    private static boolean segmentSafe(Minecraft mc,Step s){
+        int dy=s.to.getY()-s.from.getY();
+        if(dy!=0)return walkEdgeSafe(mc,s.from,s.to);
+        int dx=Integer.signum(s.to.getX()-s.from.getX()),dz=Integer.signum(s.to.getZ()-s.from.getZ());
+        if(dx==0&&dz==0)return false;
+        BlockPos at=s.from;
+        for(int i=0;i<7&&!at.equals(s.to);i++){
+            BlockPos n=at.offset(dx,0,dz);
+            if(!walkEdgeSafe(mc,at,n))return false;
+            at=n;
+        }
+        return at.equals(s.to);
+    }
+    private static boolean nearSegment(Minecraft mc,Step s){
+        Vec3 pos=mc.player.position(),a=feet(s.from),b=feet(s.to);
+        double dx=b.x-a.x,dz=b.z-a.z,len=dx*dx+dz*dz;
+        if(len<.01)return false;
+        double t=Math.max(0,Math.min(1,((pos.x-a.x)*dx+(pos.z-a.z)*dz)/len));
+        return Math.hypot(pos.x-a.x-t*dx,pos.z-a.z-t*dz)<1.1;
     }
     private static BlockHitResult hit(Minecraft mc,Vec3 from,Vec3 to,boolean fluid){
         return mc.level.clip(new ClipContext(from,to,ClipContext.Block.OUTLINE,fluid?ClipContext.Fluid.SOURCE_ONLY:ClipContext.Fluid.NONE,mc.player));
@@ -361,25 +517,43 @@ public final class RespawnAnchorMiner {
     }
     private static void execute(Minecraft mc,Step s,long now){
         if(s.action==Action.DROP||s.action==Action.CLIMB){
-            if(!canUseWater(mc)){skip(mc,"Water bucket unavailable");return;}
-            if(s.action==Action.DROP&&!validDrop(mc,s.from,s.to)||s.action==Action.CLIMB&&!validClimb(mc,s.from,s.to)){step=null;return;}
-            stopMining(mc);keys(mc,false,false);waterStep=s;waterDestination=s.to;
-            waterSource=s.action==Action.CLIMB?new BlockPos(s.from.getX(),s.to.getY()-1,s.from.getZ()):s.to;waterPlaced=false;waterEntered=false;waterAttempted=false;
-            waterDeadline=now+15000; nextAction=0;phase=Phase.WATER; return;
+            if(!canUseWater(mc)){replan(mc,true);return;}
+            if(!mc.player.onGround()){keys(mc,false,false);return;}
+            if(s.action==Action.DROP){
+                Plan bypass=plan(mc,mc.player.blockPosition(),s.to,false,false,true,10);
+                if(bypass.complete&&bypass.available()){
+                    // Preserve the tail; the detour ends at this same destination.
+                    ArrayDeque<Step> tail=new ArrayDeque<>(route);
+                    acceptPlan(bypass);route.addAll(tail);advanceStep(mc,now);return;
+                }
+            }
+            if(s.action==Action.DROP&&!validDrop(mc,s.from,s.to)||s.action==Action.CLIMB&&!validClimb(mc,s.from,s.to)){replan(mc,true);return;}
+            stopMining(mc);keys(mc,false,false);
+            waterStep=s;waterDestination=s.to;
+            waterSource=s.action==Action.CLIMB?new BlockPos(s.from.getX(),s.to.getY()-1,s.from.getZ()):s.to;
+            waterPlaced=false;waterEntered=false;waterAttempted=false;climbCrossing=false;fullBucketsBefore=bucketCount(mc,true);
+            waterDeadline=now+18000;nextAction=0;phase=Phase.WATER;
+            return;
         }
         if(s.action==Action.DIG){
-            BlockPos obstruction=!air(mc,s.to)?s.to:!air(mc,s.to.above())?s.to.above():null;
+            BlockPos obstruction=!passable(mc,s.to)?s.to:!passable(mc,s.to.above())?s.to.above():null;
             if(obstruction!=null){
                 keys(mc,false,false);
-                if(!diggable(mc,obstruction)){step=null;return;}
-                if(!mine(mc,obstruction,false)&&running&&now-lastProgress>8000)skip(mc,"Obstruction not reachable");
+                if(!diggable(mc,obstruction)){replan(mc,true);return;}
+                if(!mine(mc,obstruction,false)&&running&&now>stepDeadline)replan(mc,true);
                 return;
             }
             stopMining(mc);
         }
-        if(!safe(mc,s.to)){keys(mc,false,false);step=null;return;}
-        if(!mc.player.blockPosition().equals(s.from)&&!mc.player.blockPosition().equals(s.to)&&distance(mc.player.blockPosition(),s.from)>2){keys(mc,false,false);step=null;return;}
-        walk(mc,s.to,s.to.getY()>s.from.getY());
+        if(!segmentSafe(mc,s)||!nearSegment(mc,s)){replan(mc,true);return;}
+        boolean jump=s.to.getY()>s.from.getY();
+        Vec3 delta=mc.player.position().subtract(feet(s.to));
+        double flat=Math.hypot(delta.x,delta.z);
+        // Start a one-block ascent while the player is still facing the riser;
+        // keep the forward/jump inputs held until the step is complete.
+        boolean sprint=s.action==Action.WALK&&s.to.getY()==s.from.getY()&&flat>1.0
+                &&distance(s.from,s.to)>1.5&&mc.player.onGround();
+        walk(mc,s.to,jump&&(flat<1.12||!mc.player.onGround()),sprint);
     }
     private static boolean selectSlot(Minecraft mc,int slot){
         if(slot<0)return false;
@@ -429,11 +603,11 @@ public final class RespawnAnchorMiner {
         for(var e:mc.level.entitiesForRendering())if(e instanceof ItemEntity item&&item.getItem().is(Items.RESPAWN_ANCHOR)&&item.position().distanceToSqr(Vec3.atCenterOf(brokenAt))<64){
             double d=item.position().distanceToSqr(mc.player.position());if(d<best){best=d;dest=item.blockPosition();}
         }
-        if(dest==null)return;
+        if(dest==null){keys(mc,false,false);return;}
         if(reached(mc,dest)){keys(mc,false,false);return;}
         if(safe(mc,dest)){
             Plan p=plan(mc,mc.player.blockPosition(),dest,false,false,true,10);
-            if(p.step!=null)execute(mc,p.step,now);else keys(mc,false,false);
+            if(p.first()!=null)execute(mc,p.first(),now);else keys(mc,false,false);
         }else keys(mc,false,false);
     }
     private static boolean canUseWater(Minecraft mc){
@@ -445,6 +619,12 @@ public final class RespawnAnchorMiner {
         for(int i=0;i<36;i++)if(inv.getItem(i).is(full?Items.WATER_BUCKET:Items.BUCKET))return i;
         return mc.player.getOffhandItem().is(full?Items.WATER_BUCKET:Items.BUCKET)?40:-1;
     }
+    private static int bucketCount(Minecraft mc,boolean full){
+        int n=0;var inv=mc.player.getInventory();
+        for(int i=0;i<36;i++){ItemStack st=inv.getItem(i);if(st.is(full?Items.WATER_BUCKET:Items.BUCKET))n+=st.getCount();}
+        ItemStack off=mc.player.getOffhandItem();if(off.is(full?Items.WATER_BUCKET:Items.BUCKET))n+=off.getCount();
+        return n;
+    }
     private static InteractionHand bucketHand(Minecraft mc,boolean full){
         int slot=findBucket(mc,full);
         if(slot==40)return InteractionHand.OFF_HAND;
@@ -455,6 +635,7 @@ public final class RespawnAnchorMiner {
         InteractionHand hand=bucketHand(mc,full);if(hand==null)return false;
         Vec3 point=Vec3.atCenterOf(aim);
         if(full&&face!=null)point=point.add(face.getStepX()*.499,face.getStepY()*.499,face.getStepZ()*.499);
+        if(!full)point=point.add(0,.27,0);
         if(!look(mc,point,false))return false;
         BlockHitResult h=currentRay(mc,!full);
         if(!isHit(h,aim)||(full&&face!=null&&h.getDirection()!=face))return false;
@@ -464,66 +645,122 @@ public final class RespawnAnchorMiner {
         for(Direction d:HORIZONTAL)if(block.getX()+d.getStepX()==adjacent.getX()&&block.getZ()+d.getStepZ()==adjacent.getZ())return d;
         return Direction.UP;
     }
+    private static void abandonWater(Minecraft mc,String reason){
+        // A failed setup before leaving safe ground may be replanned. Once water is
+        // placed or a fall begins, stop rather than abandon a bucket/unsafe position.
+        if(!waterPlaced&&!waterEntered&&mc.player.onGround()&&!mc.player.isInWater()){
+            blocked.add(waterStep);keys(mc,false,false);restoreSlot(mc);
+            phase=Phase.NAVIGATE;clearRoute();waterStep=null;waterSource=null;waterDestination=null;
+            waterAttempted=false;climbCrossing=false;lastProgress=System.currentTimeMillis();status=reason;
+        }else fail(mc,reason);
+    }
+    private static boolean clutchLook(Minecraft mc,Vec3 landing){
+        Vec3 d=landing.subtract(mc.player.getEyePosition());
+        double horizontal=Math.hypot(d.x,d.z);
+        if(horizontal<.10){
+            // Directly over the landing block: preserve yaw, aim straight down.
+            float delta=89.8f-mc.player.getXRot();
+            pitchVelocity=approachAngle(delta,pitchVelocity,30);
+            mc.player.setXRot(clamp(mc.player.getXRot()+pitchVelocity,-90,90));
+            return mc.player.getXRot()>85;
+        }
+        // Aim at the actual top face throughout the approach and the fall.
+        return look(mc,landing,false);
+    }
     private static void waterTick(Minecraft mc,long now){
         if(waterStep==null||waterSource==null){fail(mc,"Missing water state");return;}
-        if(now>waterDeadline){fail(mc,"Water action timed out; stop and recover bucket manually");return;}
+        if(now>waterDeadline){abandonWater(mc,"Water action timed out; recover bucket manually if needed");return;}
+        if(mc.player.isInLava()){fail(mc,"Lava during water action");return;}
         if(phase==Phase.RETRIEVE){
             status="Recovering water";keys(mc,false,false);
-            if(findBucket(mc,true)>=0&&!sourceWater(mc,waterSource)){waterDone(mc);return;}
-            if(now>=nextAction){
-                if(sourceWater(mc,waterSource)&&useBucket(mc,waterSource,false,null)){nextAction=now+350;}
-            }
+            if(bucketCount(mc,true)>=fullBucketsBefore&&!sourceWater(mc,waterSource)){waterDone(mc);return;}
+            if(now>=nextAction&&sourceWater(mc,waterSource)&&useBucket(mc,waterSource,false,null))nextAction=now+400;
             return;
         }
-        if(sourceWater(mc,waterSource))waterPlaced=true;
-        if(!waterPlaced&&waterAttempted&&now>=nextAction+500&&findBucket(mc,true)<0){
-            fail(mc,"Water placement not confirmed");return;
+        if(waterAttempted&&sourceWater(mc,waterSource))waterPlaced=true;
+        if(!waterPlaced&&waterAttempted&&now>=nextAction+900&&findBucket(mc,true)<0){
+            abandonWater(mc,"Water placement not confirmed");return;
         }
         if(waterStep.action==Action.DROP){
-            status="Water clutch / descent";
-            // Select the bucket and aim down before leaving the ledge.
+            status="Water clutch / look down";
             Vec3 landing=Vec3.atCenterOf(waterSource.below()).add(0,.499,0);
             Vec3 delta=mc.player.position().subtract(feet(waterDestination));
+            double horizontal=Math.hypot(delta.x,delta.z);
             if(!waterPlaced){
                 if(bucketHand(mc,true)==null){keys(mc,false,false);return;}
-                boolean aligned=look(mc,landing,false);
-                if(!waterEntered&&mc.player.onGround()&&!validDrop(mc,waterStep.from,waterStep.to)){fail(mc,"Drop no longer safe");return;}
-                if(aligned&&now>=nextAction&&mc.player.getEyePosition().distanceTo(landing)<REACH
-                        &&useBucket(mc,waterSource.below(),true,Direction.UP)){
-                    waterAttempted=true;nextAction=now+250;keys(mc,false,false);return;
+                if(!waterEntered&&mc.player.onGround()&&!validDrop(mc,waterStep.from,waterStep.to)){
+                    abandonWater(mc,"Drop no longer safe");return;
                 }
-                // During the fall, continue correcting the horizontal position without resetting pitch.
-                keys(mc,aligned&&Math.hypot(delta.x,delta.z)>.22,false);
-            }else if(Math.hypot(delta.x,delta.z)>.25)walk(mc,waterDestination,false);
-            else keys(mc,false,false);
-            if(!mc.player.onGround()||Math.hypot(delta.x,delta.z)<.35)waterEntered=true;
-            if(waterPlaced&&(mc.player.isInWater()||mc.player.onGround())&&Math.abs(delta.y)<1.5){
-                phase=Phase.RETRIEVE;waterDeadline=now+8000;nextAction=0;
+                boolean aimed=clutchLook(mc,landing);
+                BlockHitResult ray=currentRay(mc,false);
+                // No horizontal movement or sprint while performing the actual clutch.
+                if(now>=nextAction&&mc.player.getEyePosition().distanceTo(landing)<REACH
+                        &&isHit(ray,waterSource.below())&&ray.getDirection()==Direction.UP){
+                    keys(mc,false,false);
+                    InteractionHand hand=bucketHand(mc,true);
+                    if(hand!=null){mc.gameMode.useItem(mc.player,hand);waterAttempted=true;nextAction=now+350;}
+                    return;
+                }
+                if(mc.player.onGround()&&mc.player.position().y<waterStep.from.getY()-.8&&!waterAttempted){
+                    fail(mc,"Landed before water could be placed");return;
+                }
+                // Reach the broad shaft at walking speed, look downward before leaving its lip,
+                // and stop at the middle of the landing column rather than overshooting it.
+                keys(mc,aimed&&horizontal>.26&&mc.player.getXRot()>55,false);
+            }else{
+                clutchLook(mc,landing);
+                if(horizontal>.52&&!mc.player.isInWater()&&mc.player.getXRot()>45){
+                    Vec3 d=landing.subtract(mc.player.getEyePosition());
+                    float yaw=(float)(Math.toDegrees(Math.atan2(d.z,d.x))-90);
+                    keys(mc,Math.abs(wrap(yaw-mc.player.getYRot()))<12,false);
+                }else keys(mc,false,false);
+            }
+            if(!mc.player.onGround()||horizontal<.35)waterEntered=true;
+            if(waterPlaced&&(mc.player.isInWater()||mc.player.onGround())&&Math.abs(delta.y)<1.15&&horizontal<.65){
+                keys(mc,false,false);phase=Phase.RETRIEVE;waterDeadline=now+8500;nextAction=0;
             }
         }else{
-            status="Water climb";
+            // The side of the upper ledge is the placement face. Source water must
+            // occupy the adjacent empty column, not the top/underside of the wall.
+            BlockPos wall=waterDestination.below();
+            Direction face=sideToward(wall,waterSource);
             if(!waterPlaced){
-                keys(mc,false,false);
-                if(now>=nextAction&&useBucket(mc,waterDestination.below(),true,sideToward(waterDestination.below(),waterSource))){waterAttempted=true;nextAction=now+350;}
+                status="Water climb / placing bucket";keys(mc,false,false);
+                if(now>=nextAction&&useBucket(mc,wall,true,face)){waterAttempted=true;nextAction=now+400;}
                 return;
             }
-            if(mc.player.position().y>=waterDestination.getY()-.35){
-                walk(mc,waterDestination,true);
-                if(reached(mc,waterDestination)||mc.player.onGround()&&mc.player.blockPosition().equals(waterDestination)){
-                    phase=Phase.RETRIEVE;waterDeadline=now+8000;nextAction=0;
-                }
-            }else{
-                // Remain in the falling water column, then cross onto the ledge.
+            status="Water climb / swimming";
+            if(mc.player.onGround()&&mc.player.blockPosition().equals(waterDestination)){
+                keys(mc,false,false);phase=Phase.RETRIEVE;waterDeadline=now+8500;nextAction=0;return;
+            }
+            if(mc.player.isInWater())waterEntered=true;
+            double y=mc.player.position().y;
+            // Keep the jump input held while swimming; do not keep turning back toward
+            // the column after starting the final crossing onto the ledge.
+            if(y>=waterDestination.getY()-.7)climbCrossing=true;
+            else if(climbCrossing&&y<waterDestination.getY()-1.6&&mc.player.isInWater())climbCrossing=false;
+            if(climbCrossing){
+                walk(mc,waterDestination,true,false);
+                return;
+            }
+            double dx=mc.player.position().x-(waterStep.from.getX()+.5),
+                   dz=mc.player.position().z-(waterStep.from.getZ()+.5);
+            if(Math.hypot(dx,dz)>.58){
                 BlockPos column=new BlockPos(waterStep.from.getX(),mc.player.blockPosition().getY(),waterStep.from.getZ());
-                Vec3 delta=mc.player.position().subtract(feet(column));
-                if(Math.hypot(delta.x,delta.z)>.25)walk(mc,column,true);
-                else keys(mc,false,true);
+                walk(mc,column,mc.player.isInWater(),false);
+            }else if(mc.player.isInWater()){
+                // Look towards the wall in preparation for crossing, but swim vertically.
+                look(mc,feet(waterDestination).add(0,.5,0),true);keys(mc,false,true);
+            }else{
+                // Water needs time to flow down from the source.
+                keys(mc,false,false);
             }
         }
     }
     private static void waterDone(Minecraft mc){
         keys(mc,false,false);restoreSlot(mc);waterStep=null;waterSource=null;waterDestination=null;
-        step=null;waterAttempted=false;waterPlaced=false;waterEntered=false;phase=Phase.NAVIGATE;
-        lastProgress=System.currentTimeMillis();lastPlanTick=0;
+        clearRoute();waterAttempted=false;waterPlaced=false;waterEntered=false;climbCrossing=false;
+        phase=Phase.NAVIGATE;
+        lastProgress=System.currentTimeMillis();waterCooldownUntil=lastProgress+900;
     }
 }
