@@ -142,7 +142,7 @@ public final class RespawnAnchorMiner {
         keys(mc,false,false);stopMining(mc);clearRoute();
     }
     private static void stopMining(Minecraft mc) {
-        if(mineStarted && mc.gameMode!=null) mc.gameMode.stopDestroyBlock();
+        if(mineStarted) mc.options.keyAttack.setDown(false);
         mining=null; mineStarted=false;
     }
     private static void restoreSlot(Minecraft mc) {
@@ -237,7 +237,7 @@ public final class RespawnAnchorMiner {
             if(lastPosition==null||mc.player.position().distanceToSqr(lastPosition)>0.20){
                 lastPosition=mc.player.position();lastProgress=now;
             }
-            if(now-lastProgress>22000){skip(mc,"No progress; target skipped");return;}
+            if(now-lastProgress>22000&&!(step!=null&&step.action==Action.DIG&&now<stepDeadline)){skip(mc,"No progress; target skipped");return;}
             if(step!=null&&stepReached(mc,step)){
                 step=null;stepDeadline=0;lastProgress=now;
             }
@@ -344,7 +344,57 @@ public final class RespawnAnchorMiner {
         for(Node a=n;a!=null&&a.via!=null;a=a.parent)out.addFirst(a.via);
         return List.copyOf(out);
     }
+    private static double horizontalDistance(BlockPos a,BlockPos b){
+        return Math.hypot(a.getX()-b.getX(),a.getZ()-b.getZ());
+    }
+    private static double forwardAlignment(Step s,BlockPos goal){
+        double dx=s.to.getX()-s.from.getX(),dz=s.to.getZ()-s.from.getZ();
+        double gx=goal.getX()-s.from.getX(),gz=goal.getZ()-s.from.getZ();
+        double len=Math.hypot(dx,dz)*Math.hypot(gx,gz);
+        return len<.01?0:(dx*gx+dz*gz)/len;
+    }
+    private static double stepAlignment(Step a,Step b){
+        if(a==null||b==null)return 1;
+        double ax=a.to.getX()-a.from.getX(),az=a.to.getZ()-a.from.getZ();
+        double bx=b.to.getX()-b.from.getX(),bz=b.to.getZ()-b.from.getZ();
+        double len=Math.hypot(ax,az)*Math.hypot(bx,bz);
+        return len<.01?1:(ax*bx+az*bz)/len;
+    }
+    private static boolean uphillToward(Step s,BlockPos goal){
+        if(s.action!=Action.WALK&&s.action!=Action.CLIMB)return false;
+        if(s.to.getY()<=s.from.getY())return false;
+        if(goal.getY()<s.from.getY()-2&&horizontalDistance(s.from,goal)<5)return false;
+        return forwardAlignment(s,goal)>=.64&&horizontalDistance(s.from,goal)-horizontalDistance(s.to,goal)>.30;
+    }
+    private static Step preferredAscent(Minecraft mc,BlockPos start,BlockPos goal,boolean allowWet){
+        Step best=null;double score=Double.NEGATIVE_INFINITY;
+        for(Step s:neighbors(mc,start,false,allowWet)){
+            if(blocked.contains(s)||!uphillToward(s,goal))continue;
+            double v=4*forwardAlignment(s,goal)+(s.action==Action.WALK?2:0)-.12*Math.abs(s.to.getY()-s.from.getY());
+            if(v>score){best=s;score=v;}
+        }
+        return best;
+    }
+    private static double travelCost(Step s,Step previous,BlockPos goal,boolean directRise){
+        double alignment=forwardAlignment(s,goal);
+        double cost=switch(s.action){
+            case WALK->Math.max(1.0,horizontalDistance(s.from,s.to))
+                +(s.to.getY()<s.from.getY()?.18:0)
+                +.40*(1-alignment);
+            case DIG->10;
+            case DROP->30+Math.abs(s.to.getY()-s.from.getY());
+            case CLIMB->6+Math.abs(s.to.getY()-s.from.getY())*.6;
+        };
+        // Reward a straight, climbable stair-like slope over a lateral sidetrack.
+        if(directRise&&s.action==Action.WALK&&!uphillToward(s,goal))cost+=1.75;
+        if(previous!=null&&previous.action==Action.WALK&&s.action==Action.WALK)
+            cost+=.30*(1-stepAlignment(previous,s));
+        return cost;
+    }
     private static Plan plan(Minecraft mc,BlockPos start,BlockPos goal,boolean dig,boolean wet,boolean exact,int radius){
+        return plan(mc,start,goal,dig,wet,exact,radius,null);
+    }
+    private static Plan plan(Minecraft mc,BlockPos start,BlockPos goal,boolean dig,boolean wet,boolean exact,int radius,Step forcedFirst){
         PriorityQueue<Node> open=new PriorityQueue<>(Comparator.comparingDouble(Node::f));
         Map<BlockPos,Double> seen=new HashMap<>();
         double initial=distance(start,goal),closest=initial; Node best=null;
@@ -357,15 +407,12 @@ public final class RespawnAnchorMiner {
             if(n.via!=null&&(d<closest-.12||Math.abs(d-closest)<.12&&best!=null&&n.g<best.g)){
                 closest=d;best=n;
             }
-            for(Step s:neighbors(mc,n.p,dig,wet)){
-                if(blocked.contains(s))continue;
+            List<Step> options=neighbors(mc,n.p,dig,wet);
+            boolean directRise=options.stream().anyMatch(s->s.action==Action.WALK&&!blocked.contains(s)&&uphillToward(s,goal));
+            for(Step s:options){
+                if(blocked.contains(s)||n.parent==null&&forcedFirst!=null&&!forcedFirst.equals(s))continue;
                 if(Math.abs(s.to.getX()-start.getX())>radius||Math.abs(s.to.getZ()-start.getZ())>radius||Math.abs(s.to.getY()-start.getY())>27)continue;
-                double cost=n.g+switch(s.action){
-                    case WALK->Math.max(1.0,Math.hypot(s.to.getX()-s.from.getX(),s.to.getZ()-s.from.getZ()))+Math.abs(s.to.getY()-s.from.getY())*.12;
-                    case DIG->10;
-                    case DROP->30+Math.abs(s.to.getY()-s.from.getY());
-                    case CLIMB->7+Math.abs(s.to.getY()-s.from.getY())*.65;
-                };
+                double cost=n.g+travelCost(s,n.via,goal,directRise);
                 if(cost>=seen.getOrDefault(s.to,Double.MAX_VALUE))continue;
                 seen.put(s.to,cost);open.add(new Node(s.to,n,s,cost,cost+distance(s.to,goal)));
             }
@@ -436,10 +483,17 @@ public final class RespawnAnchorMiner {
     }
     private static Plan choosePlan(Minecraft mc,BlockPos start,BlockPos goal){
         Plan dry=plan(mc,start,goal,false,false,false,PLAN_RADIUS);
-        // A short dry route beats mining or placing water.
+        boolean water=canUseWater(mc);
+        Step direct=preferredAscent(mc,start,goal,water);
+        if(direct!=null&&!direct.equals(dry.first())){
+            Plan ascent=plan(mc,start,goal,false,direct.action==Action.CLIMB,false,PLAN_RADIUS,direct);
+            if(ascent.available()&&((ascent.complete&&(!dry.complete||ascent.cost<=dry.cost+9))
+               ||(!dry.complete&&ascent.remaining<=dry.remaining+.7&&ascent.cost<=dry.cost+10)))return ascent;
+        }
+        // A short dry route normally beats mining or placing water.
         if(dry.complete&&dry.cost<=distance(start,goal)+8)return dry;
         Plan dig=plan(mc,start,goal,true,false,false,PLAN_RADIUS);
-        Plan wet=canUseWater(mc)?plan(mc,start,goal,true,true,false,PLAN_RADIUS):null;
+        Plan wet=water?plan(mc,start,goal,true,true,false,PLAN_RADIUS):null;
         List<Plan> candidates=new ArrayList<>();
         if(dry.available())candidates.add(dry);
         if(dig.available())candidates.add(dig);
@@ -549,11 +603,24 @@ public final class RespawnAnchorMiner {
         boolean jump=s.to.getY()>s.from.getY();
         Vec3 delta=mc.player.position().subtract(feet(s.to));
         double flat=Math.hypot(delta.x,delta.z);
-        // Start a one-block ascent while the player is still facing the riser;
-        // keep the forward/jump inputs held until the step is complete.
+        if(jump){
+            // Face along the step instead of turning back towards its center mid-jump.
+            Vec3 from=feet(s.from),to=feet(s.to),pos=mc.player.position();
+            double dx=to.x-from.x,dz=to.z-from.z;
+            double progress=((pos.x-from.x)*dx+(pos.z-from.z)*dz)/(dx*dx+dz*dz);
+            Vec3 aim=to.add(dx*(mc.player.onGround()&&progress<.45?.30:1.0),1.35,dz*(mc.player.onGround()&&progress<.45?.30:1.0));
+            boolean aligned=look(mc,aim,true);
+            if(progress>=.96&&!mc.player.onGround()){
+                keys(mc,false,false); // land on the step before advancing
+            }else{
+                boolean doJump=flat<1.10&&mc.player.onGround()||!mc.player.onGround();
+                keys(mc,aligned,aligned&&doJump,false);
+            }
+            return;
+        }
         boolean sprint=s.action==Action.WALK&&s.to.getY()==s.from.getY()&&flat>1.0
                 &&distance(s.from,s.to)>1.5&&mc.player.onGround();
-        walk(mc,s.to,jump&&(flat<1.12||!mc.player.onGround()),sprint);
+        walk(mc,s.to,false,sprint);
     }
     private static boolean selectSlot(Minecraft mc,int slot){
         if(slot<0)return false;
@@ -578,18 +645,31 @@ public final class RespawnAnchorMiner {
         return best;
     }
     private static boolean mine(Minecraft mc,BlockPos p,boolean anchor){
-        if(!loaded(mc,p)||(!anchor&&!diggable(mc,p)))return false;
+        if(!loaded(mc,p)||(!anchor&&!diggable(mc,p))){stopMining(mc);return false;}
+        if(!mc.player.onGround()||mc.player.isInWater()){stopMining(mc);return false;}
         BlockState b=state(mc,p);
         int tool=bestTool(mc,b,anchor);
         if(anchor&&tool<0){fail(mc,"No suitable pickaxe");return false;}
-        if(tool>=0&&!selectSlot(mc,tool))return false;
+        if(tool>=0){
+            int selected=mc.player.getInventory().getSelectedSlot();
+            if(selected!=tool){
+                stopMining(mc);
+                selectSlot(mc,tool);
+                return false; // wait for game input / held-item state on next tick
+            }
+        }
         Vec3 center=Vec3.atCenterOf(p);
-        if(!look(mc,center,false))return false;
+        if(!look(mc,center,false)){stopMining(mc);return false;}
         BlockHitResult h=currentRay(mc,false);
-        if(!isHit(h,p)){stopMining(mc);return false;}
+        // Use the game's actual crosshair result, not an internally constructed dig target.
+        // Holding Attack lets the normal game loop manage timing, animation, and block breaking.
+        if(!isHit(h,p)||!(mc.hitResult instanceof BlockHitResult actual)||!isHit(actual,p)
+                ||mc.player.getEyePosition().distanceTo(actual.getLocation())>REACH){
+            stopMining(mc);return false;
+        }
         if(!p.equals(mining)){stopMining(mc);mining=p;}
-        if(!mineStarted){mineStarted=mc.gameMode.startDestroyBlock(p,h.getDirection());}
-        else mc.gameMode.continueDestroyBlock(p,h.getDirection());
+        mc.options.keyAttack.setDown(true);
+        mineStarted=true;
         return true;
     }
     private static int countAnchors(Minecraft mc){
@@ -764,3 +844,4 @@ public final class RespawnAnchorMiner {
         lastProgress=System.currentTimeMillis();waterCooldownUntil=lastProgress+900;
     }
 }
+

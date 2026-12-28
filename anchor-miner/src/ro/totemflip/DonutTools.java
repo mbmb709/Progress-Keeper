@@ -367,7 +367,7 @@ public final class DonutTools {
         int h;
 
         public ToolsScreen(int n) {
-            super((Component)Component.literal((String)"Donut Tools 1.9.9"));
+            super((Component)Component.literal((String)"Donut Tools 1.9.10"));
             this.page = n;
         }
 
@@ -427,7 +427,7 @@ public final class DonutTools {
             guiGraphicsExtractor.fill(this.left, this.top, this.left + this.w, this.top + this.h, -300802775);
             guiGraphicsExtractor.outline(this.left, this.top, this.w, this.h, -12163199);
             if (this.page == 0) {
-                this.title(guiGraphicsExtractor, "DONUT TOOLS 1.9.9  |  9 TOOLS");
+                this.title(guiGraphicsExtractor, "DONUT TOOLS 1.9.10  |  9 TOOLS");
                 String[] stringArray = this.labels();
                 String[] stringArray2 = this.states();
                 for (int i = 0; i < stringArray.length; ++i) {

@@ -29,14 +29,14 @@ classes=TMP/'classes';classes.mkdir(exist_ok=True)
 source=ROOT/'src'
 inputs=sorted(source.rglob('*.java'))
 subprocess.run(['javac','--release','25','-proc:none','-encoding','UTF-8','-sourcepath','','-classpath',os.pathsep.join(map(str,libraries)),'-d',str(classes),*map(str,inputs)],check=True)
-dest=ROOT/'dist'/'DonutTools-AnchorMiner-1.9.9-Fabric-26.4.1.jar';dest.parent.mkdir(exist_ok=True)
+dest=ROOT/'dist'/'DonutTools-AnchorMiner-1.9.10-Fabric-26.4.1.jar';dest.parent.mkdir(exist_ok=True)
 replaced={f.relative_to(classes).as_posix():f for f in classes.rglob('*.class')}
 with zipfile.ZipFile(base) as old, zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as out:
     for entry in old.infolist():
         name=entry.filename;contents=old.read(entry)
         if name in replaced: continue
         if name=='fabric.mod.json':
-            mod=json.loads(contents);mod['version']='1.9.9+mc26.4.1';mod['description']='Unified nine-tool menu with Respawn Anchor Miner, path and water improvements';contents=json.dumps(mod,indent=2).encode()
+            mod=json.loads(contents);mod['version']='1.9.10+mc26.4.1';mod['description']='Unified nine-tool menu with Respawn Anchor Miner, direct slope navigation and normal attack controls';contents=json.dumps(mod,indent=2).encode()
         out.writestr(entry,contents)
     for name,f in replaced.items():out.write(f,name)
 with zipfile.ZipFile(dest) as z, zipfile.ZipFile(base) as old:
@@ -45,5 +45,5 @@ with zipfile.ZipFile(dest) as z, zipfile.ZipFile(base) as old:
     assert 'ro/totemflip/RespawnAnchorMiner.class' in names
     assert b'Respawn Anchor Miner' in z.read('ro/totemflip/DonutTools$ToolsScreen.class')
     assert all(z.read(n)==old.read(n) for n in old.namelist() if n not in replaced and n!='fabric.mod.json')
-    assert json.loads(z.read('fabric.mod.json'))['version']=='1.9.9+mc26.4.1'
+    assert json.loads(z.read('fabric.mod.json'))['version']=='1.9.10+mc26.4.1'
 print(dest, 'size',dest.stat().st_size,'sha256',hashlib.sha256(dest.read_bytes()).hexdigest())
